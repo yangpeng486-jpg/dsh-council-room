@@ -5,15 +5,15 @@
  * /roundtable/ 界面。遵循 DSH ModuleLoader 与 slot 契约，零构建依赖。
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-roundtable',
+  id: 'dsh-council-room',
   factory: (require) => {
     const module = { exports: {} };
     const exports = module.exports;
     let React = null;
     try { React = require('react'); } catch {}
 
-    const PANEL_ID = 'dsh-roundtable';
-    const NS = 'dsh-roundtable';
+    const PANEL_ID = 'dsh-council-room';
+    const NS = 'dsh-council-room';
 
     exports.inject = ['slots', 'locale', 'layout'];
     exports.apply = function apply(ctx) {
@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
           zh: { panel: '思想圆桌' },
           en: { panel: 'Roundtable' },
         }),
-        'dsh-roundtable: locale',
+        'dsh-council-room: locale',
       );
       const t = typeof ctx.locale?.bind === 'function'
         ? ctx.locale.bind(NS)

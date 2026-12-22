@@ -1,11 +1,11 @@
-# 思想圆桌 · dsh-roundtable
+# 思想圆桌 · dsh-council-room
 
 面向 **DeepSeek Harness（DSH）** 的多 Agent 碰撞与匿名实时群聊插件。
 
 把拿不准的产品决策、技术取舍或开放议题交给多个大模型（或同一个模型分饰多个角色），用结构化流程暴露分歧、避免一言堂，最后把最终拍板权交回给你。
 
 - **零第三方运行时依赖**：仅需 Node.js `>= 22.0.0`，无构建步骤，安装即用。
-- **两种使用形态**：既可作为 **DSH Web 侧边栏插件** 内嵌使用，也可独立运行 `npx dsh-roundtable`。
+- **两种使用形态**：既可作为 **DSH Web 侧边栏插件** 内嵌使用，也可独立运行 `npx dsh-council-room`。
 - **数据与升级安全**：插件模式下数据默认持久化在 `~/.dsh/roundtable/`，独立于 `node_modules`，升级插件零数据丢失。
 
 ---
@@ -37,10 +37,10 @@
 
 ### 方式一：作为 DSH Web 侧边栏插件安装（推荐）
 
-在 DSH 插件市场搜索 `dsh-roundtable`，或在终端执行：
+在 DSH 插件市场搜索 `dsh-council-room`，或在终端执行：
 
 ```bash
-dsh plugin --profile web add dsh-roundtable
+dsh plugin --profile web add dsh-council-room
 ```
 
 重启 DSH Web 后，左侧边栏即会出现 **「思想圆桌」** 入口。
@@ -53,7 +53,7 @@ dsh plugin --profile web add dsh-roundtable
 ### 方式二：作为独立本地 Web 应用运行
 
 ```bash
-npx dsh-roundtable --port 3090
+npx dsh-council-room --port 3090
 # 打开 http://127.0.0.1:3090
 ```
 
@@ -77,7 +77,7 @@ npx dsh-roundtable --port 3090
   - `0.2.x`（Patch）：Bug 修复与交互细节优化；
   - `0.x.0`（Minor）：新增模式、能力或非破坏性数据结构扩展；
   - `1.0.0`（Major）：稳定 API 与插件协议基线。
-- 升级插件（`dsh plugin --profile web update dsh-roundtable`）只会替换 `node_modules` 中的代码，不会触碰 `~/.dsh/roundtable/` 下的历史讨论、自定义模式与角色库。
+- 升级插件（`dsh plugin --profile web update dsh-council-room`）只会替换 `node_modules` 中的代码，不会触碰 `~/.dsh/roundtable/` 下的历史讨论、自定义模式与角色库。
 
 ## 开发与验证
 

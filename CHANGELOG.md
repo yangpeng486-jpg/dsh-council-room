@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `dsh-roundtable` will be documented in this file.
+All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 

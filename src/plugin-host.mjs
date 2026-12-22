@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { createApp } from '../server.mjs';
 import { createStore } from './store.mjs';
 
-export const name = 'dsh-roundtable';
+export const name = 'dsh-council-room';
 export const inject = {
   required: ['webServer'],
   optional: ['llm', 'agentDefaultModel'],
@@ -45,5 +45,5 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => () => {
     try { disposeRoute?.(); } catch {}
     app.close().catch(() => {});
-  }, 'dsh-roundtable: /roundtable routes');
+  }, 'dsh-council-room: /roundtable routes');
 }
