@@ -4,6 +4,14 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-22
+
+### Added
+- 新增插件图标 `assets/icon.svg`（在 `package.json` 中声明 `icon` 字段）与 `docs/assets/` 四张脱敏界面预览图，并在 `README.md` 顶部及功能章节展示，适配 DSH 插件市场卡片与详情页预览。
+
+### Changed
+- 统一 GitHub 仓库与 npm 包名为 `dsh-council-room`。
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

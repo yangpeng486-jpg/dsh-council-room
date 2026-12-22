@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="35%" cy="28%" r="78%">
+      <stop offset="0%" stop-color="#3c221d"/>
+      <stop offset="55%" stop-color="#1b1414"/>
+      <stop offset="100%" stop-color="#0f0c0d"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="40" y1="36" x2="216" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f7dca8"/>
+      <stop offset="52%" stop-color="#e5b878"/>
+      <stop offset="100%" stop-color="#c98952"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f4ca89" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#f4ca89" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="9" y="9" width="238" height="238" rx="55" stroke="url(#gold)" stroke-opacity="0.28" stroke-width="2"/>
+  <circle cx="128" cy="128" r="88" fill="url(#glow)"/>
+  <circle cx="128" cy="128" r="78" stroke="url(#gold)" stroke-opacity="0.38" stroke-width="3.5" stroke-dasharray="9 9"/>
+  <path d="M128 48C160 77 160 179 128 208" stroke="url(#gold)" stroke-width="6.5" stroke-linecap="round"/>
+  <path d="M58 168C96 157 180 107 198 88" stroke="url(#gold)" stroke-width="6.5" stroke-linecap="round" stroke-opacity="0.88"/>
+  <path d="M58 88C76 107 160 157 198 168" stroke="url(#gold)" stroke-width="6.5" stroke-linecap="round" stroke-opacity="0.88"/>
+  <path d="M128 96L138 118L160 128L138 138L128 160L118 138L96 128L118 118Z" fill="url(#gold)"/>
+  <circle cx="128" cy="48" r="6" fill="#f7dca8"/>
+  <circle cx="58" cy="168" r="5.5" fill="#e5b878"/>
+  <circle cx="198" cy="168" r="5.5" fill="#d99c62"/>
+</svg>

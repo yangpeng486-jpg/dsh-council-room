@@ -226,7 +226,7 @@ function getModel(id) {
 function modelName(id) { return id === 'human' ? '群主 / 引导者' : getModel(id).name; }
 function modelBadge(model, size = '') {
   if (model === 'human') return `<span class="model-badge ${size}" style="--badge:#f0c487;--tint:#382a1a" title="群主 / 引导者">我</span>`;
-  const m = typeof model === 'string' ? getModel(model) : model;
+  const m = (model && typeof model === 'object') ? model : getModel(model || '');
   return `<span class="model-badge ${size}" style="--badge:${m.color};--tint:${m.tint}" title="${esc(m.name)}">${esc(m.short)}</span>`;
 }
 function fmtDur(ms) {

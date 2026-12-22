@@ -1,5 +1,9 @@
 # 思想圆桌 · dsh-council-room
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yangpeng486-jpg/dsh-council-room/main/docs/assets/hero-gallery.png" alt="思想圆桌 · 一屏艺术画廊首页" width="100%" />
+</p>
+
 面向 **DeepSeek Harness（DSH）** 的多 Agent 碰撞与匿名实时群聊插件。
 
 把拿不准的产品决策、技术取舍或开放议题交给多个大模型（或同一个模型分饰多个角色），用结构化流程暴露分歧、避免一言堂，最后把最终拍板权交回给你。
@@ -13,6 +17,10 @@
 ## 核心功能
 
 ### 1. 深度碰撞（适合做决策 / 找盲区）
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yangpeng486-jpg/dsh-council-room/main/docs/assets/deep-collision.png" alt="深度碰撞：双盲提炼、独立作答与裁决拍板" width="100%" />
+</p>
 - **双盲议题提炼**：由两位主持人背靠背整理中立议题并公开差异，避免单个主持人带偏方向。
 - **第 1 轮 · 独立作答**：所有参与模型/角色在完全隔离的上下文中并发作答，互不可见。
 - **观点挑选**：自动汇总「高频共识」与「独特视角」，逐条保留、淘汰或加批注。
@@ -20,11 +28,19 @@
 - **独立裁决与拍板**：由单独指定的裁决模型梳理不可兼得的权衡与最小验证动作，由你最终拍板，拍板结论自动展示在首页封面。
 
 ### 2. 实时群聊（适合自由发散 / 辩论）
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yangpeng486-jpg/dsh-council-room/main/docs/assets/group-chat.png" alt="匿名实时群聊：成员隐藏底层模型身份自由交锋" width="100%" />
+</p>
 - **成员彼此匿名**：群聊上下文严格隐藏底层模型名称与 AI 身份，避免“按模型名站队或互相客套”。
 - **串行自由交锋**：成员自主挑选最想反驳、补充或追问的发言进行引用回复，等待时显示拟真的「正在输入中」状态。
 - **人类随时插话定调**：你作为群主可随时在底部发送引导、暂停、再聊一轮，或一键结束并生成会议纪要。
 
 ### 3. 效率与工作台体验
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/yangpeng486-jpg/dsh-council-room/main/docs/assets/archive-heatmap.png" alt="历史归档与近半年思考热点图（浅色主题）" width="100%" />
+</p>
 - **多模型隔离 vs 同模型分饰多角**：一键切换对比，内置并支持自定义持久化「角色库」。
 - **动态同步 DSH 模型池**：自动导入你在 DSH 中已接入的模型，随时刷新。
 - **一屏艺术画廊 + 历史归档**：首页将新议题与历史海报融为统一画廊；支持归档议题并在「历史归档」页通过 **近半年思考热点图** 与 **月历视角** 按日期检索。
@@ -47,7 +63,7 @@ dsh plugin --profile web add dsh-council-room
 
 > 也可直接从 GitHub 安装：
 > ```bash
-> dsh plugin --profile web add github:yangpeng486-jpg/dsh-roundtable
+> dsh plugin --profile web add github:yangpeng486-jpg/dsh-council-room
 > ```
 
 ### 方式二：作为独立本地 Web 应用运行
