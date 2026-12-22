@@ -4,6 +4,11 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-22
+
+### Fixed
+- 修复 DSH Cordis 4 宿主插件激活挂起问题：将 `src/plugin-host.mjs` 的 `inject` 改为标准数组 `['webServer']`（避免 Cordis 把 `required`/`optional` 键名误解析为服务名），同步修正 `ctx.webServer.register({ kind: 'prefix', path, handler })` 路由注册格式并改为同步 `apply`。
+
 ## [0.2.1] - 2026-12-22
 
 ### Added

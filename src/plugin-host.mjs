@@ -11,39 +11,39 @@ import { createApp } from '../server.mjs';
 import { createStore } from './store.mjs';
 
 export const name = 'dsh-council-room';
-export const inject = {
-  required: ['webServer'],
-  optional: ['llm', 'agentDefaultModel'],
-};
+export const inject = ['webServer'];
 
-export async function apply(ctx, config = {}) {
+export function apply(ctx, config = {}) {
   const prefix = String(config.mountPrefix || '/roundtable').replace(/\/+$/, '') || '/roundtable';
   const dshHome = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'));
   const dataDir = resolve(
     config.dataDir || process.env.ROUNDTABLE_DATA_DIR || process.env.COUNCIL_DATA_DIR || join(dshHome, 'roundtable'),
   );
   const store = createStore({ dataDir });
-  const app = await createApp({ ctx, store });
+  const appPromise = createApp({ ctx, store });
 
-  const disposeRoute = ctx.webServer.register({
-    prefix,
-    handler: async (req, res) => {
-      try {
-        await app.handleRequest(req, res, prefix);
-      } catch (err) {
-        if (!res.headersSent) {
-          res.statusCode = Number(err?.status) || 500;
-          res.setHeader('content-type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: String(err?.message || err) }));
-        } else {
-          try { res.end(); } catch {}
+  ctx.effect(() => {
+    const disposeRoute = ctx.webServer.register({
+      kind: 'prefix',
+      path: prefix,
+      handler: async (req, res) => {
+        try {
+          const app = await appPromise;
+          await app.handleRequest(req, res, prefix);
+        } catch (err) {
+          if (!res.headersSent) {
+            res.statusCode = Number(err?.status) || 500;
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ error: String(err?.message || err) }));
+          } else {
+            try { res.end(); } catch {}
+          }
         }
-      }
-    },
-  });
-
-  ctx.effect(() => () => {
-    try { disposeRoute?.(); } catch {}
-    app.close().catch(() => {});
+      },
+    });
+    return () => {
+      try { disposeRoute?.(); } catch {}
+      appPromise.then((app) => app.close()).catch(() => {});
+    };
   }, 'dsh-council-room: /roundtable routes');
 }
