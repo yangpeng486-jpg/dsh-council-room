@@ -130,3 +130,71 @@ test('群聊成员发言期间人类随时插话：不被覆盖、不撞 ID、�
   const secondPrompt = runner.stats.calls[1]?.prompt || '';
   assert.ok(secondPrompt.includes('中途插话一：请先聚焦落地成本'), '下一位成员应立即看到人类中途插话');
 });
+
+test('群聊 @点名功能 + 中途拉人/换模型/移出成员', async (t) => {
+  const { store, runner, orchestrator } = await tempHarness(t, { delayMs: 10 });
+  const created = await orchestrator.createRoom({
+    idea: '群聊 @ 与中途换阵容测试',
+    presetId: 'group-chat',
+    chatRounds: 1,
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1'],
+    participants: [
+      { agentId: 'p1', model: 'deepseek-v4.1-flash', label: '林舟', chatAlias: '林舟', badge: '研发', persona: '关注交付' },
+      { agentId: 'p2', model: 'kimi-k3-1', label: '苏禾', chatAlias: '苏禾', badge: '产品', persona: '关注体验' },
+    ],
+  });
+  await waitForStatus(store, created.id, 'chat_paused');
+
+  // 1. 中途拉入新成员 + 切换成员底层模型 + 切换纪要模型
+  const afterAdd = await orchestrator.updateRoster(created.id, {
+    addParticipant: { model: 'hy4std', label: '陈默', badge: '反共识', persona: '挑刺' },
+    updateParticipant: { agentId: 'p1', model: 'glm-5.4' },
+    arbiterModel: 'hy4std',
+  });
+  assert.equal(afterAdd.participants.length, 3);
+  assert.equal(afterAdd.participants[0].model, 'glm-5.4');
+  assert.equal(afterAdd.arbiterModel, 'hy4std');
+  assert.ok(afterAdd.chat.messages.some((m) => m.role === 'system' && m.content.includes('加入讨论')));
+
+  // 2. 暂停状态下 @苏禾，应自动唤醒苏禾立即回应且 prompt 带点名提醒
+  const callsBeforeMention = runner.stats.calls.length;
+  const afterMention = await orchestrator.postChatMessage(created.id, {
+    content: '@苏禾 请从用户体验角度再评估一下切换成本',
+  });
+  assert.equal(afterMention.chat.messages.at(-1).mentions.length, 1);
+  assert.equal(afterMention.chat.messages.at(-1).mentions[0].agentId, 'p2');
+
+  const afterWake = await waitForStatus(store, created.id, 'chat_paused');
+  assert.equal(runner.stats.calls.length, callsBeforeMention + 1, '应自动唤醒被 @ 的成员回应 1 轮');
+  const wakeCall = runner.stats.calls[callsBeforeMention];
+  assert.equal(wakeCall.model, 'kimi-k3-1');
+  assert.ok(wakeCall.prompt.includes('点名提醒') && wakeCall.prompt.includes('苏禾'));
+  assert.equal(afterWake.chat.messages.at(-1).agentId, 'p2');
+
+  // 3. 移出一名成员
+  const afterRemove = await orchestrator.updateRoster(created.id, { removeAgentId: 'p1' });
+  assert.equal(afterRemove.participants.length, 2);
+});
+
+test('深度碰撞中途调整二轮模型池、裁决模型，并追加模型补答第 1 轮', async (t) => {
+  const { store, orchestrator } = await tempHarness(t, { delayMs: 10 });
+  const created = await orchestrator.createRoom({
+    idea: '深度碰撞中途换阵容与补答第 1 轮',
+    presetId: 'scheme-b',
+    dualBlindHost: false,
+    models: ['deepseek-v4.1-flash', 'hy4std'],
+  });
+  await waitForStatus(store, created.id, 'awaiting_prune');
+
+  const updated = await orchestrator.updateRoster(created.id, {
+    crossModels: ['deepseek-v4.1-flash', 'hy4std', 'kimi-k3-1'],
+    arbiterModel: 'glm-5.4',
+  });
+  assert.deepEqual(updated.crossModels.sort(), ['deepseek-v4.1-flash', 'hy4std', 'kimi-k3-1'].sort());
+  assert.equal(updated.arbiterModel, 'glm-5.4');
+
+  await orchestrator.appendRound1Model(created.id, { model: 'kimi-k3-1' });
+  const reSummarized = await waitForStatus(store, created.id, 'awaiting_prune');
+  assert.ok(reSummarized.round1.nodes['kimi-k3-1'], '追加的新模型应写入第 1 轮节点');
+  assert.equal(reSummarized.round1.nodes['kimi-k3-1'].status, 'done');
+});

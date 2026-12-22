@@ -307,6 +307,20 @@ export async function createApp(options = {}) {
         json(res, 202, room);
         return true;
       }
+      // POST /api/rooms/:id/roster
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'roster') {
+        const body = await readBody(req);
+        const room = await orchestrator.updateRoster(id, body);
+        json(res, 200, room);
+        return true;
+      }
+      // POST /api/rooms/:id/round1/append
+      if (method === 'POST' && parts.length === 5 && parts[3] === 'round1' && parts[4] === 'append') {
+        const body = await readBody(req);
+        const room = await orchestrator.appendRound1Model(id, body);
+        json(res, 202, room);
+        return true;
+      }
       // POST /api/rooms/:id/archive
       if (method === 'POST' && parts.length === 4 && parts[3] === 'archive') {
         const body = await readBody(req);

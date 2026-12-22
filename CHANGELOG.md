@@ -4,6 +4,14 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-22
+
+### Added
+- **群聊 `@成员` 点名功能**：群聊输入框上方新增成员 `@` 快捷点名栏，消息正文高亮 `@化名`；AI 发言进行中 `@某成员` 会将其插队到下一位优先回应，暂停状态下 `@某成员` 会直接唤醒该成员立即作答并注入点名提示。
+- **进行中动态调整模型与成员阵容**：
+  - 实时群聊「参与角色」Tab 支持随时邀请新成员进群（选模型 + 角色库预设）、移出成员、切换任意成员的底层模型以及切换纪要整理模型，并自动广播群聊通知；
+  - 深度碰撞「观点挑选」阶段支持动态调整第 2 轮重构模型池、切换独立裁决模型，以及追加新模型补答第 1 轮并重新汇总。
+
 ## [0.2.3] - 2026-12-22
 
 ### Fixed

@@ -29,6 +29,10 @@ function httpError(message, status = 400) {
   return error;
 }
 
+function isAvailableModel(id) {
+  return Boolean(id) && !FORBIDDEN_MODELS.has(id) && isKnownModel(id);
+}
+
 function errText(error) {
   return String(error?.message || error || '未知错误');
 }
@@ -773,15 +777,35 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     await emit(room);
   }
 
-  function syncExternalChatMessages(room, fresh) {
-    if (!fresh?.chat?.messages?.length) return;
-    const seen = new Set(room.chat.messages.map((m) => m.id));
-    for (const m of fresh.chat.messages) {
-      if (!seen.has(m.id)) {
-        room.chat.messages.push(m);
-        seen.add(m.id);
+  function syncExternalChatState(room, fresh) {
+    if (!fresh) return;
+    if (fresh.chat?.messages?.length) {
+      const seen = new Set(room.chat.messages.map((m) => m.id));
+      for (const m of fresh.chat.messages) {
+        if (!seen.has(m.id)) {
+          room.chat.messages.push(m);
+          seen.add(m.id);
+        }
       }
     }
+    if (Array.isArray(fresh.chat?.priorityQueue) && fresh.chat.priorityQueue.length) {
+      room.chat.priorityQueue = room.chat.priorityQueue || [];
+      for (const aid of fresh.chat.priorityQueue) {
+        if (!room.chat.priorityQueue.includes(aid)) room.chat.priorityQueue.push(aid);
+      }
+    }
+    if (Array.isArray(fresh.participants) && fresh.participants.length) {
+      room.participants = fresh.participants;
+    }
+    if (Array.isArray(fresh.models) && fresh.models.length) {
+      room.models = fresh.models;
+    }
+    if (fresh.arbiterModel) room.arbiterModel = fresh.arbiterModel;
+    if (fresh.hostModel) room.hostModel = fresh.hostModel;
+  }
+
+  function syncExternalChatMessages(room, fresh) {
+    syncExternalChatState(room, fresh);
   }
 
   function nextChatMsgId(messages) {
@@ -791,6 +815,34 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       if (match) maxN = Math.max(maxN, Number(match[1]));
     }
     return `m${maxN + 1}`;
+  }
+
+  function extractMentions(content, participants = [], explicitIds = []) {
+    const list = Array.isArray(participants) ? participants : [];
+    const found = [];
+    const seen = new Set();
+    for (const id of Array.isArray(explicitIds) ? explicitIds : []) {
+      const p = list.find((item) => item.agentId === String(id));
+      if (p && !seen.has(p.agentId)) {
+        seen.add(p.agentId);
+        found.push({ agentId: p.agentId, alias: p.chatAlias || p.label || p.agentId });
+      }
+    }
+    const text = String(content || '');
+    if (text.includes('@')) {
+      // 按化名长度倒序匹配，避免短前缀误命中
+      const sorted = [...list].sort((a, b) => (b.chatAlias || b.label || '').length - (a.chatAlias || a.label || '').length);
+      for (const p of sorted) {
+        const alias = String(p.chatAlias || '').trim();
+        const label = String(p.label || '').trim();
+        const hit = (alias && text.includes(`@${alias}`)) || (label && text.includes(`@${label}`));
+        if (hit && !seen.has(p.agentId)) {
+          seen.add(p.agentId);
+          found.push({ agentId: p.agentId, alias: alias || label || p.agentId });
+        }
+      }
+    }
+    return found;
   }
 
   /** 多轮实时群聊：串行发言 + 自主引用回复 + 人类随时介入。 */
@@ -818,9 +870,23 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         await emit(room);
         return;
       }
-      const p = participants[i % participants.length];
+      const curParticipants = Array.isArray(room.participants) && room.participants.length
+        ? room.participants
+        : participants;
+      let p = null;
+      let mentionedByHuman = false;
+      if (Array.isArray(room.chat.priorityQueue) && room.chat.priorityQueue.length) {
+        while (room.chat.priorityQueue.length && !p) {
+          const nextId = room.chat.priorityQueue.shift();
+          p = curParticipants.find((item) => item.agentId === nextId) || null;
+        }
+        if (p) mentionedByHuman = true;
+      }
+      if (!p) {
+        p = curParticipants[i % curParticipants.length];
+        if (i % curParticipants.length === 0) room.chat.currentRound = (room.chat.currentRound || 0) + 1;
+      }
       room.chat.speakingAgentId = p.agentId;
-      if (i % participants.length === 0) room.chat.currentRound = (room.chat.currentRound || 0) + 1;
       await emit(room);
 
       const isFirst = !room.chat.messages.some((m) => m.role === 'agent' && m.agentId === p.agentId);
@@ -829,6 +895,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         messages: room.chat.messages,
         participant: p,
         isFirst,
+        mentionedByHuman,
       });
       const startedAt = Date.now();
       try {
@@ -922,6 +989,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       const content = String(payload.content ?? '').trim().slice(0, MAX_CONSTRAINTS);
       if (!content) throw httpError('消息不能为空', 400);
       room.chat = room.chat || newChat(room.chatRounds || 2);
+      const mentions = extractMentions(content, room.participants || [], payload.mentions);
       const msg = {
         id: nextChatMsgId(room.chat.messages),
         role: 'human',
@@ -932,15 +1000,33 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         label: '人类主导者',
         badge: '主持人',
         replyTo: payload.replyTo ? String(payload.replyTo) : null,
-        stance: String(payload.stance || '定性引导').trim().slice(0, 12),
+        mentions,
+        stance: String(payload.stance || (mentions.length ? '点名追问' : '定性引导')).trim().slice(0, 12),
         content,
         at: Date.now(),
       };
       room.chat.messages.push(msg);
+      let autoWakeCount = 0;
+      if (mentions.length) {
+        room.chat.priorityQueue = Array.isArray(room.chat.priorityQueue) ? room.chat.priorityQueue : [];
+        for (const m of mentions) {
+          if (!room.chat.priorityQueue.includes(m.agentId)) room.chat.priorityQueue.push(m.agentId);
+        }
+        // 群聊暂停期间 @ 了某成员，自动唤醒被点名成员立即回应
+        if (room.status === 'chat_paused' && !payload.noAutoWake) {
+          autoWakeCount = mentions.length;
+          room.chat.paused = false;
+          room.chat.status = 'running';
+          room.status = 'chat_running';
+        }
+      }
       room.updatedAt = Date.now();
       room.rev = (room.rev || 0) + 1;
       await store.saveRoom(room);
       try { broadcast(room); } catch {}
+      if (autoWakeCount > 0) {
+        startBackground(roomId, () => runChatTurns(room, autoWakeCount));
+      }
       return room;
     });
     emitChains.set(roomId, task.catch(() => {}));
@@ -1297,6 +1383,183 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     return room;
   }
 
+  /** 中途调整房间阵容/模型：群聊支持随时拉人/踢人/换底层模型/换纪要模型；深度碰撞支持换二轮池与裁决模型。 */
+  async function updateRoster(roomId, payload = {}) {
+    const prev = emitChains.get(roomId) || Promise.resolve();
+    const task = prev.catch(() => {}).then(async () => {
+      const room = await store.loadRoom(roomId);
+      if (!room) throw httpError('讨论不存在', 404);
+      if (['done', 'ended'].includes(room.status)) throw httpError('讨论已结束，无法调整模型', 409);
+
+      const notices = [];
+      if (room.preset?.mode === 'chat') {
+        room.participants = Array.isArray(room.participants) && room.participants.length
+          ? room.participants
+          : room.models.map((m, idx) => ({
+            agentId: m, model: m, label: modelName(m),
+            chatAlias: anonymousAlias('', m, idx), badge: '', persona: '',
+          }));
+        room.chat = room.chat || newChat(room.chatRounds || 2);
+
+        if (payload.addParticipant) {
+          const add = payload.addParticipant;
+          const model = String(add.model || '').trim();
+          if (!isAvailableModel(model)) throw httpError(`模型不可用：${model}`, 400);
+          const existingIds = new Set(room.participants.map((p) => p.agentId));
+          let agentId = existingIds.has(model) ? `${model}#${room.participants.length + 1}` : model;
+          while (existingIds.has(agentId)) agentId = `${model}#${Math.random().toString(36).slice(2, 6)}`;
+          const rawLabel = String(add.label || '').trim();
+          const existingAliases = new Set(room.participants.map((p) => p.chatAlias));
+          let alias = anonymousAlias(rawLabel, model, room.participants.length);
+          let suffix = 2;
+          while (existingAliases.has(alias)) {
+            alias = `${anonymousAlias(rawLabel, model, room.participants.length + suffix)}${suffix}`;
+            suffix += 1;
+          }
+          room.participants.push({
+            agentId,
+            model,
+            label: rawLabel || modelName(model),
+            chatAlias: alias,
+            badge: String(add.badge || '').trim().slice(0, 20),
+            persona: String(add.persona || '').trim().slice(0, 200),
+          });
+          notices.push(`群主邀请了「${alias}」加入讨论`);
+        }
+
+        if (payload.removeAgentId) {
+          const targetId = String(payload.removeAgentId);
+          if (room.participants.length <= 1) throw httpError('群聊至少需要保留 1 位成员', 400);
+          const idx = room.participants.findIndex((p) => p.agentId === targetId);
+          if (idx === -1) throw httpError('未找到该成员', 404);
+          const [removed] = room.participants.splice(idx, 1);
+          notices.push(`群主将「${removed.chatAlias || removed.label}」移出了讨论`);
+        }
+
+        if (payload.updateParticipant) {
+          const upd = payload.updateParticipant;
+          const target = room.participants.find((p) => p.agentId === String(upd.agentId || ''));
+          if (!target) throw httpError('未找到该成员', 404);
+          if (upd.model != null) {
+            const m = String(upd.model).trim();
+            if (!isAvailableModel(m)) throw httpError(`模型不可用：${m}`, 400);
+            if (target.model !== m) {
+              target.model = m;
+              notices.push(`群主为「${target.chatAlias || target.label}」切换了底层模型`);
+            }
+          }
+          if (upd.badge != null) target.badge = String(upd.badge).trim().slice(0, 20);
+          if (upd.persona != null) target.persona = String(upd.persona).trim().slice(0, 200);
+        }
+
+        room.models = [...new Set(room.participants.map((p) => p.model))];
+      } else {
+        if (Array.isArray(payload.crossModels)) {
+          const valid = [...new Set(payload.crossModels.map((m) => String(m).trim()).filter((m) => isAvailableModel(m)))];
+          if (!valid.length) throw httpError('第 2 轮模型池至少需要 1 个可用模型', 400);
+          room.crossModels = sortModels(valid);
+        }
+      }
+
+      if (payload.arbiterModel != null) {
+        const am = String(payload.arbiterModel).trim();
+        if (!isAvailableModel(am)) throw httpError(`裁决/纪要模型不可用：${am}`, 400);
+        room.arbiterModel = am;
+      }
+      if (payload.hostModel != null) {
+        const hm = String(payload.hostModel).trim();
+        if (!isAvailableModel(hm)) throw httpError(`主持模型不可用：${hm}`, 400);
+        room.hostModel = hm;
+      }
+
+      if (room.preset?.mode === 'chat' && notices.length) {
+        room.chat.messages.push({
+          id: nextChatMsgId(room.chat.messages),
+          role: 'system',
+          round: room.chat.currentRound || 1,
+          agentId: 'system',
+          model: 'system',
+          name: '群聊通知',
+          content: notices.join('；'),
+          at: Date.now(),
+        });
+      }
+
+      room.updatedAt = Date.now();
+      room.rev = (room.rev || 0) + 1;
+      await store.saveRoom(room);
+      try { broadcast(room); } catch {}
+      return room;
+    });
+    emitChains.set(roomId, task.catch(() => {}));
+    return task;
+  }
+
+  /** 深度碰撞第 1 轮结束后，追加一个新模型（或角色槽位）补答第 1 轮并重新汇总。 */
+  async function appendRound1Model(roomId, payload = {}) {
+    return runExclusive(roomId, async () => {
+      const room = await store.loadRoom(roomId);
+      if (!room) throw httpError('讨论不存在', 404);
+      if (room.preset?.mode === 'chat') throw httpError('群聊模式请使用成员调整接口', 400);
+      if (!['awaiting_prune', 'interrupted', 'error'].includes(room.status)) {
+        throw httpError('仅可在第 1 轮完成后的「观点挑选」阶段追加模型补答', 409);
+      }
+      const model = String(payload.model || '').trim();
+      if (!isAvailableModel(model)) throw httpError(`模型不可用：${model}`, 400);
+
+      room.participants = Array.isArray(room.participants) && room.participants.length
+        ? room.participants
+        : room.models.map((m) => ({ agentId: m, model: m, label: modelName(m), badge: '', persona: '' }));
+      const existingIds = new Set([
+        ...room.participants.map((p) => p.agentId),
+        ...Object.keys(room.round1?.nodes || {}),
+      ]);
+      let agentId = existingIds.has(model) ? `${model}#${room.participants.length + 1}` : model;
+      while (existingIds.has(agentId)) agentId = `${model}#${Math.random().toString(36).slice(2, 6)}`;
+
+      const label = String(payload.label || '').trim() || (agentId === model ? modelName(model) : `${modelName(model)} · 新视角`);
+      const participant = {
+        agentId,
+        model,
+        label,
+        badge: String(payload.badge || '').trim().slice(0, 20),
+        persona: String(payload.persona || '').trim().slice(0, 200),
+      };
+      room.participants.push(participant);
+      if (!room.models.includes(model)) room.models = sortModels([...room.models, model]);
+      if (!room.crossModels.includes(model)) room.crossModels = sortModels([...room.crossModels, model]);
+
+      room.round1 = room.round1 || newStage();
+      room.round1.nodes = room.round1.nodes || {};
+      const node = makeNode(model, { agentId, label: participant.label, badge: participant.badge, persona: participant.persona });
+      room.round1.nodes[agentId] = node;
+      room.round1.status = 'running';
+      room.status = 'round1_running';
+      await emit(room);
+
+      startBackground(roomId, async () => {
+        const prompt = buildNodePrompt({
+          preset: room.preset,
+          roundKey: 'round1',
+          topic: room.neutralTopic || room.originalIdea,
+          constraints: '',
+          seeds: [],
+          useRoles: Boolean(room.preset.round1?.useRoles),
+          participant,
+          prior: [],
+        });
+        await executeNode(room, node, prompt, 'round1');
+        room.round1.status = Object.values(room.round1.nodes).some((n) => n.status === 'error' || n.status === 'timeout')
+          ? 'complete_with_errors'
+          : 'complete';
+        await emit(room);
+        await summarizeRound1(room);
+      });
+
+      return room;
+    });
+  }
+
   async function getRoom(roomId) {
     return store.loadRoom(roomId);
   }
@@ -1307,6 +1570,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     recordDecision,
     postChatMessage,
     controlChat,
+    updateRoster,
+    appendRound1Model,
     stopRoom,
     pauseRoom,
     archiveRoom,

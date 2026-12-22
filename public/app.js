@@ -102,6 +102,10 @@ const state = {
   eventSource: null,
   roomDrafts: {},
   chatInput: '',
+  roomAddModel: '',
+  roomAddPersona: 'none',
+  roomAppendModel: '',
+  composing: false,
   busy: false,
   submitting: false,
   syncingModels: false,
@@ -1048,6 +1052,29 @@ function renderPruneTab(room) {
           </article>`;
         }).join('') || '<p class="muted">当前筛选下没有观点卡片。</p>'}
       </div>
+      ${interactive ? `<div class="roster-bar">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div><span class="kicker">中途可调阵容</span><h3 style="margin:2px 0 0;font-size:14.5px">调整第 2 轮模型池、裁决模型或追加补答第 1 轮</h3></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="hint">裁决模型</span>
+            <div style="min-width:170px">${renderGlassDropdown('room-arbiter-model', room.arbiterModel || room.hostModel, state.models.map((m) => ({ value: m.id, label: m.name })), { compact: true })}</div>
+          </div>
+        </div>
+        <div class="roster-row">
+          <span class="hint" style="min-width:86px">第 2 轮模型池</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;flex:1">
+            ${state.models.map((m) => {
+              const on = (room.crossModels || room.models || []).includes(m.id);
+              return `<button type="button" class="drawer-model-chip ${on ? 'is-selected' : ''}" data-action="room-toggle-cross" data-id="${esc(m.id)}">${modelBadge(m, 'xs')}<span>${esc(m.name)}</span></button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="roster-row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+          <span class="hint" style="min-width:86px">追加新视角</span>
+          <div style="min-width:180px">${renderGlassDropdown('room-append-model', state.roomAppendModel || state.models.find((m) => !(room.models || []).includes(m.id))?.id || state.models[0]?.id || '', state.models.map((m) => ({ value: m.id, label: m.name })), { compact: true })}</div>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="room-append-r1" ${state.busy ? 'disabled' : ''}>＋ 补答第 1 轮并重新汇总</button>
+        </div>
+      </div>` : ''}
       ${interactive ? `<div class="prune-box">
         <span class="kicker">下一步怎么推进</span>
         <h3>补充现实约束并选择推进方式</h3>
@@ -1096,6 +1123,19 @@ function renderRound2Tab(room) {
   </section>`;
 }
 
+function formatChatContentHtml(text, participants = []) {
+  let html = esc(text || '');
+  const aliases = participants
+    .map((p) => String(p.chatAlias || p.label || '').trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const alias of aliases) {
+    const token = `@${esc(alias)}`;
+    html = html.split(token).join(`<span class="chat-mention">${token}</span>`);
+  }
+  return html;
+}
+
 function renderChatTab(room) {
   const chat = room.chat || { messages: [] };
   const msgs = chat.messages || [];
@@ -1130,7 +1170,7 @@ function renderChatTab(room) {
                 ${m.durationMs ? `<span class="hint">${fmtDur(m.durationMs)}</span>` : ''}
               </div>
               ${target ? `<div class="chat-quote">↪ 回复 <strong>${esc(target.role === 'human' ? '群主 / 引导者' : (target.chatAlias || target.label || target.name))}</strong> [${esc(target.id)}]：${esc(String(target.content || '').slice(0, 76))}${String(target.content || '').length > 76 ? '…' : ''}</div>` : ''}
-              <div class="chat-content">${esc(m.content || '')}</div>
+              <div class="chat-content">${formatChatContentHtml(m.content || '', participants)}</div>
             </div>
           </div>`;
         }).join('')}
@@ -1144,12 +1184,19 @@ function renderChatTab(room) {
       </div>
 
       ${!['done', 'ended'].includes(room.status) ? `<div class="chat-composer">
+        ${participants.length ? `<div class="chat-mention-bar">
+          <span class="chat-mention-label">点名 @：</span>
+          ${participants.map((p) => {
+            const alias = p.chatAlias || p.label || modelName(p.model);
+            return `<button type="button" class="mention-chip" data-action="insert-mention" data-alias="${esc(alias)}" title="点击 @${esc(alias)}，将优先回应你的提问">@${esc(alias)}</button>`;
+          }).join('')}
+        </div>` : ''}
         <div class="chat-composer-row">
-          <textarea id="chat-input" rows="2" placeholder="随时插话定性、追问或纠偏（Enter 发送，Shift+Enter 换行）…">${esc(state.chatInput)}</textarea>
+          <textarea id="chat-input" rows="2" placeholder="随时插话或 @某成员 点名追问（Enter 发送，Shift+Enter 换行）…">${esc(state.chatInput)}</textarea>
           <button type="button" class="btn btn-primary" data-action="chat-send">发送</button>
         </div>
         <div class="chat-composer-actions">
-          <span class="hint">${running ? '可随时发送消息：你的发言会立即上墙，下一位成员会第一时间看到并回应。' : '成员彼此匿名（不知道对方是 AI），仅你可见底层模型。'}</span>
+          <span class="hint">${running ? '可随时发送消息或 @成员：会立即上墙，被 @ 成员将优先插队回应。' : '输入 @成员名 发送可直接点名唤醒 Ta 立即回应；成员彼此匿名。'}</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${running
               ? `<button type="button" class="btn btn-warn btn-sm" data-action="chat-pause">⏸ 暂停</button>`
@@ -1164,18 +1211,49 @@ function renderChatTab(room) {
 
 function renderRolesTab(room) {
   const list = room.participants || (room.models || []).map((m) => ({ agentId: m, model: m, label: modelName(m), badge: '', persona: '' }));
+  const editable = !['done', 'ended'].includes(room.status);
+  const isChat = room.preset?.mode === 'chat';
+  const modelOpts = state.models.map((m) => ({ value: m.id, label: m.name }));
+  const personaOpts = [
+    { value: 'none', label: '自由视角（无额外人设）' },
+    ...state.personas.map((pr) => ({ value: pr.id, label: `${pr.name} · ${pr.badge}` })),
+  ];
+  const addModelVal = state.roomAddModel || state.models.find((m) => !(room.models || []).includes(m.id))?.id || state.models[0]?.id || '';
   return `<section class="panel">
-    <div class="panel-head"><div><span class="kicker">角色与性格</span><h2>参与成员（${list.length}）</h2></div></div>
+    <div class="panel-head">
+      <div><span class="kicker">角色与模型阵容</span><h2>参与成员（${list.length}）</h2></div>
+      ${editable ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="hint">${isChat ? '纪要整理模型' : '独立裁决模型'}</span>
+        <div style="min-width:170px">${renderGlassDropdown('room-arbiter-model', room.arbiterModel || room.hostModel, modelOpts, { compact: true })}</div>
+      </div>` : ''}
+    </div>
     <div class="dual-grid">
       ${list.map((p) => `<div class="sub-card">
         <div class="sub-card-head">
           <div style="display:flex;align-items:center;gap:8px">${modelBadge(p.model, 'sm')}<strong>${esc(p.chatAlias || p.label)}</strong></div>
-          ${p.badge ? `<span class="tag accent">${esc(p.badge)}</span>` : '<span class="tag neutral">自由视角</span>'}
+          <div style="display:flex;align-items:center;gap:6px">
+            ${p.badge ? `<span class="tag accent">${esc(p.badge)}</span>` : '<span class="tag neutral">自由视角</span>'}
+            ${editable && isChat && list.length > 1 ? `<button type="button" class="glass-pill" style="padding:3px 9px;font-size:11.5px;color:var(--danger)" data-action="room-remove-member" data-agent-id="${esc(p.agentId)}" title="移出群聊">移出</button>` : ''}
+          </div>
         </div>
-        <div class="hint" style="margin-bottom:6px">底层模型（对其他成员隐藏）：<code>${esc(p.model)}</code></div>
+        ${editable && isChat
+          ? `<div style="display:flex;align-items:center;gap:8px;margin:8px 0">
+              <span class="hint" style="white-space:nowrap">底层模型</span>
+              <div style="flex:1;min-width:160px">${renderGlassDropdown(`room-member-model-${p.agentId}`, p.model, modelOpts, { compact: true })}</div>
+            </div>`
+          : `<div class="hint" style="margin-bottom:6px">底层模型（对其他成员隐藏）：<code>${esc(p.model)}</code></div>`}
         <p style="margin:0;font-size:13px;color:var(--ink-2)">${esc(p.persona || '保持原生判断，不施加额外角色约束。')}</p>
       </div>`).join('')}
     </div>
+    ${editable && isChat ? `<div class="roster-bar" style="margin-top:16px;margin-bottom:0">
+      <span class="kicker">随时拉人进群</span>
+      <h3 style="margin:2px 0 8px;font-size:14.5px">邀请新成员加入当前群聊</h3>
+      <div class="roster-row">
+        <div style="min-width:185px">${renderGlassDropdown('room-add-model', addModelVal, modelOpts, { compact: true })}</div>
+        <div style="min-width:210px">${renderGlassDropdown('room-add-persona', state.roomAddPersona || 'none', personaOpts, { compact: true })}</div>
+        <button type="button" class="btn btn-primary btn-sm" data-action="room-add-member">＋ 邀请进群</button>
+      </div>
+    </div>` : ''}
   </section>`;
 }
 
@@ -1570,7 +1648,21 @@ document.addEventListener('click', async (ev) => {
     else if (id === 'host-model-b') state.draft.hostModelB = val;
     else if (id === 'arbiter-model') state.draft.arbiterModel = val;
     else if (id === 'mutation-mode') state.draft.mutationMode = val;
-    else if (id.startsWith('agent-persona-')) {
+    else if (id === 'room-add-model') state.roomAddModel = val;
+    else if (id === 'room-add-persona') state.roomAddPersona = val;
+    else if (id === 'room-append-model') state.roomAppendModel = val;
+    else if (id === 'room-arbiter-model' && state.room) {
+      api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { arbiterModel: val } })
+        .then((updated) => { state.room = updated; toast(`已切换为 ${modelName(val)}`, 'ok'); render(); })
+        .catch((e) => toast(e.message));
+      render(); return;
+    } else if (id.startsWith('room-member-model-') && state.room) {
+      const agentId = id.slice('room-member-model-'.length);
+      api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { updateParticipant: { agentId, model: val } } })
+        .then((updated) => { state.room = updated; toast(`已切换底层模型为 ${modelName(val)}`, 'ok'); render(); })
+        .catch((e) => toast(e.message));
+      render(); return;
+    } else if (id.startsWith('agent-persona-')) {
       const idx = Number(id.replace('agent-persona-', ''));
       const target = state.draft.participants[idx];
       if (target) {
@@ -1812,6 +1904,80 @@ document.addEventListener('click', async (ev) => {
     try {
       state.room = await api(`./api/rooms/${state.room.id}/decision`, { method: 'POST', body: { decision: d.finalDecision, note: d.finalNote } });
       toast('最终决定已记录', 'ok');
+    } catch (e) { toast(e.message); }
+    state.busy = false; render(); return;
+  }
+  if (act === 'insert-mention') {
+    const alias = el.dataset.alias || '';
+    if (!alias) return;
+    const tag = `@${alias} `;
+    if (!state.chatInput.includes(`@${alias}`)) {
+      state.chatInput = (state.chatInput ? `${state.chatInput.trimEnd()} ` : '') + tag;
+    }
+    render();
+    const inputEl = document.getElementById('chat-input');
+    if (inputEl) {
+      inputEl.focus();
+      inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+    }
+    return;
+  }
+  if (act === 'room-add-member' && state.room) {
+    const model = state.roomAddModel || state.models.find((m) => !(state.room.models || []).includes(m.id))?.id || state.models[0]?.id;
+    if (!model) return;
+    const pr = state.roomAddPersona && state.roomAddPersona !== 'none'
+      ? state.personas.find((x) => x.id === state.roomAddPersona)
+      : null;
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/roster`, {
+        method: 'POST',
+        body: {
+          addParticipant: {
+            model,
+            label: pr?.name || '',
+            badge: pr?.badge || '',
+            persona: pr?.trait || '',
+          },
+        },
+      });
+      toast('新成员已加入群聊，下一轮起参与讨论', 'ok');
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === 'room-remove-member' && state.room) {
+    const agentId = el.dataset.agentId;
+    if (!agentId) return;
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { removeAgentId: agentId } });
+      toast('已移出该成员', 'ok');
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === 'room-toggle-cross' && state.room) {
+    const mid = el.dataset.id;
+    const cur = new Set(state.room.crossModels || state.room.models || []);
+    if (cur.has(mid)) {
+      if (cur.size <= 1) { toast('第 2 轮模型池至少保留 1 个模型'); return; }
+      cur.delete(mid);
+    } else {
+      cur.add(mid);
+    }
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { crossModels: [...cur] } });
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === 'room-append-r1' && state.room) {
+    const model = state.roomAppendModel || state.models.find((m) => !(state.room.models || []).includes(m.id))?.id || state.models[0]?.id;
+    if (!model) return;
+    state.busy = true; render();
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/round1/append`, { method: 'POST', body: { model } });
+      state.roomTab = 'round1';
+      toast(`已派发 ${modelName(model)} 补答第 1 轮并重新汇总`, 'ok');
     } catch (e) { toast(e.message); }
     state.busy = false; render(); return;
   }

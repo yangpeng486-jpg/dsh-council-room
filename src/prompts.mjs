@@ -142,15 +142,20 @@ export function formatChatHistory(messages) {
   }).join('\n\n');
 }
 
-export function buildChatTurnPrompt(preset, { topic, messages, participant, isFirst }) {
+export function buildChatTurnPrompt(preset, { topic, messages, participant, isFirst, mentionedByHuman = false }) {
   const tpl = isFirst
     ? (preset.prompts?.chatFirst || preset.round1?.promptTemplate)
     : (preset.prompts?.chatReply || preset.prompts?.chatFirst);
-  return fillTemplate(tpl, {
+  let text = fillTemplate(tpl, {
     topic,
     personaBlock: formatPersonaBlock(participant, { anonymous: true }),
     history: formatChatHistory(messages),
   });
+  if (mentionedByHuman) {
+    const alias = participant?.chatAlias || participant?.label || '你';
+    text += `\n\n【点名提醒】群主刚刚在群聊中专门 @了你（${alias}），请优先直接回应群主的点名提问或引导，并在 replyTo 中填写群主这条消息的 ID。`;
+  }
+  return text;
 }
 
 export function buildChatSummaryPrompt(preset, { topic, messages }) {
