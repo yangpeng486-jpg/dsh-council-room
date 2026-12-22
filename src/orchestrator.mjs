@@ -1158,8 +1158,17 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     if (!idea) throw httpError('请先写下原始想法', 400);
     if (idea.length > MAX_IDEA) throw httpError(`原始想法过长（上限 ${MAX_IDEA} 字）`, 400);
     const presetId = String(input.presetId || 'scheme-b');
-    const preset = await store.getPreset(presetId);
-    if (!preset) throw httpError('找不到所选规则预设', 404);
+    const presetRaw = await store.getPreset(presetId);
+    if (!presetRaw) throw httpError('找不到所选规则预设', 404);
+    const preset = structuredClone(presetRaw);
+    if (input.prompts && typeof input.prompts === 'object') {
+      preset.prompts = preset.prompts || {};
+      for (const k of ['chatFirst', 'chatReply', 'chatSummary']) {
+        if (typeof input.prompts[k] === 'string' && input.prompts[k].trim()) {
+          preset.prompts[k] = input.prompts[k].trim().slice(0, 30_000);
+        }
+      }
+    }
 
     const diversityMode = input.diversityMode === 'same_model_agents' ? 'same_model_agents' : (preset.diversityMode || 'multi_model');
     const mutationMode = ['mutate', 'parallel', 'skip'].includes(input.mutationMode) ? input.mutationMode : (preset.mutationMode || 'mutate');

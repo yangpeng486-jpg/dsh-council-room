@@ -4,6 +4,12 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-22
+
+### Improved
+- **优化群聊默认提示词，避免越聊越偏**：将内置 `CHAT_REPLY_PROMPT` 升级为「提出新视角（`replyTo: null`）/ 拉回主线 / 回应反驳」三选一自主路由，明确约束不在同一局部细节上死磕超过两轮，始终对照核心议题。
+- **开放群聊提示词自定义入口**：在配置抽屉的「高级选项」中暴露 `chatFirst` / `chatReply` 提示词编辑框，支持直接生效或保存为不同风格的自定义群聊模式。
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

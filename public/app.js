@@ -92,6 +92,8 @@ const state = {
     timeoutSec: 300,
     round1Prompt: '',
     round2Prompt: '',
+    chatFirstPrompt: '',
+    chatReplyPrompt: '',
   },
   room: null,
   roomTab: null,
@@ -313,6 +315,8 @@ function applyPreset(preset) {
   state.draft.timeoutSec = preset.timeoutSec || 300;
   state.draft.round1Prompt = preset.round1?.promptTemplate || '';
   state.draft.round2Prompt = preset.round2?.promptTemplate || '';
+  state.draft.chatFirstPrompt = preset.prompts?.chatFirst || '';
+  state.draft.chatReplyPrompt = preset.prompts?.chatReply || '';
   state.draft.participants = [];
   syncParticipantsFromDraft();
 }
@@ -566,6 +570,13 @@ function renderConfigDrawer() {
                 </div>
               </div>
               <p class="field-help" style="margin:0">匿名保护已默认开启：群聊中成员互相看不到底层模型名称与 AI 身份，避免“互相客套”。</p>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">群聊首次发言提示词（可自定义风格，如偏向发散或聚焦）
+                <textarea id="chat-first-prompt" class="dark-textarea" rows="3">${esc(d.chatFirstPrompt)}</textarea>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">群聊后续讨论提示词（默认支持「新视角 / 拉回主线 / 回应反驳」三选一）
+                <textarea id="chat-reply-prompt" class="dark-textarea" rows="4">${esc(d.chatReplyPrompt)}</textarea>
+                <span class="field-help">可用占位符：<code>{{topic}}</code>、<code>{{history}}</code>、<code>{{personaBlock}}</code>；改完可直接开聊或点上方「保存修改」。</span>
+              </label>
             ` : `
               <div>
                 <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
@@ -1543,6 +1554,8 @@ document.addEventListener('input', (ev) => {
   else if (t.id === 'new-persona-trait') state.newPersona.trait = t.value;
   else if (t.id === 'round1-prompt') state.draft.round1Prompt = t.value;
   else if (t.id === 'round2-prompt') state.draft.round2Prompt = t.value;
+  else if (t.id === 'chat-first-prompt') state.draft.chatFirstPrompt = t.value;
+  else if (t.id === 'chat-reply-prompt') state.draft.chatReplyPrompt = t.value;
   else if (t.id === 'model-search') {
     state.modelSearch = t.value; render();
     const el = document.getElementById('model-search');
@@ -1614,7 +1627,11 @@ function buildPresetPayload() {
     timeoutSec: d.timeoutSec,
     round1: { ...(base.round1 || {}), promptTemplate: d.round1Prompt || base.round1?.promptTemplate },
     round2: { ...(base.round2 || {}), promptTemplate: d.round2Prompt || base.round2?.promptTemplate },
-    prompts: base.prompts || {},
+    prompts: {
+      ...(base.prompts || {}),
+      ...(d.chatFirstPrompt ? { chatFirst: d.chatFirstPrompt } : {}),
+      ...(d.chatReplyPrompt ? { chatReply: d.chatReplyPrompt } : {}),
+    },
   };
 }
 
@@ -1845,6 +1862,10 @@ document.addEventListener('click', async (ev) => {
         mutationMode: d.mutationMode,
         chatRounds: d.chatRounds,
         timeoutSec: d.timeoutSec,
+        prompts: d.mode === 'chat' ? {
+          ...(d.chatFirstPrompt ? { chatFirst: d.chatFirstPrompt } : {}),
+          ...(d.chatReplyPrompt ? { chatReply: d.chatReplyPrompt } : {}),
+        } : undefined,
       };
       const room = await api('./api/rooms', { method: 'POST', body });
       state.submitting = false; openRoom(room.id);
