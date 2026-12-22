@@ -4,6 +4,13 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-22
+
+### Improved
+- **自动提炼精炼短标题 + 顶栏一键展开原题**：长议题创建时异步并发调用快模型提炼 8–16 字短标题（不阻塞主流程），房间顶栏新增「查看原题 ▾」折叠展开全文。
+- **深度碰撞 Prefix Cache 前缀重排 & 精简空块**：将 `ROUND1_PROMPT` / `ROUND2_PROMPT` 中共享的 `<原始议题>`、`<约束>`、`<种子>` 移至 `{{personaBlock}}` 之前，并自动剔除并行模式下空的 `<此前公开输出>` 占位块。
+- **消除深度碰撞并发流式写盘风暴**：`executeNode` 流式输出改为 160ms 节流纯广播，仅在节点启动与完成时落盘，提升多模型真并发稳定性。
+
 ## [0.4.0] - 2026-12-22
 
 ### Performance & Architecture

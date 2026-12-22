@@ -117,16 +117,22 @@ export function buildNodePrompt({
   const seedsText = relevantCards.length
     ? formatSeeds(relevantCards, { withSources: false })
     : '（本轮没有需要嫁接的种子；请直接基于原始议题作答）';
-  return fillTemplate(stage.promptTemplate, {
+  const hasPrior = Array.isArray(prior) ? prior.length > 0 : Boolean(String(prior || '').trim());
+  const priorText = hasPrior ? formatPrior(prior) : '';
+  let text = fillTemplate(stage.promptTemplate, {
     topic,
     constraints: constraints || '（无）',
     seeds: seedsText,
     role,
     task,
-    prior: formatPrior(prior),
+    prior: priorText,
     personaBlock: formatPersonaBlock(participant),
     round: stage.label || roundKey,
   });
+  if (!hasPrior) {
+    text = text.replace(/\n*<此前公开输出[^>]*>[\s\S]*?<\/此前公开输出>\n*/g, '\n\n');
+  }
+  return text;
 }
 
 /**

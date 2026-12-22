@@ -856,3 +856,6 @@ select option { background: #1c1718; color: #f7f1ea; padding: 8px; }
 :root[data-theme="light"] .markdown code { background: #ede6da; }
 :root[data-theme="light"] .avatar-stack .model-badge { box-shadow: 0 0 0 1.5px #fff; }
 :root[data-theme="light"] .poster-card .avatar-stack .model-badge { box-shadow: 0 0 0 1.5px #171213; }
+
+.orig-idea-box { max-width: 1200px; margin: 12px auto 0; padding: 14px 18px; border-radius: 13px; border: 1px solid var(--line); background: rgba(255, 244, 234, 0.04); font-size: 13.5px; line-height: 1.72; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+:root[data-theme="light"] .orig-idea-box { background: #fffdf9; }

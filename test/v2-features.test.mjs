@@ -264,4 +264,21 @@ test('v0.4 架构优化：ctx.llm 进程内流式直调 + 群聊滑动窗口 + P
   assert.ok(prompt.indexOf('关注性能') > 0, '动态人设应出现在 prompt 中');
   assert.ok(prompt.indexOf('<讨论议题>') < prompt.indexOf('关注性能'), '共享议题前缀应位于动态人设之前');
   assert.ok(prompt.indexOf('<目前群聊记录') < prompt.indexOf('关注性能'), '共享聊天记录前缀应位于动态人设之前');
+
+  // 4. 深度碰撞 Round1/Round2 Prefix Cache 顺序 + 空 <此前公开输出> 自动剔除
+  const { buildNodePrompt } = await import('../src/prompts.mjs');
+  const schemeB = builtinPreset('scheme-b');
+  const r1Prompt = buildNodePrompt({
+    preset: schemeB, roundKey: 'round1', topic: '硬件 PM 转型决策',
+    participant: { label: '挑刺者', badge: '风控', persona: '专找隐性风险' },
+  });
+  assert.ok(r1Prompt.indexOf('<原始议题>') < r1Prompt.indexOf('专找隐性风险'), 'Round1 共享议题应位于动态人设之前');
+  const r2Prompt = buildNodePrompt({
+    preset: schemeB, roundKey: 'round2', topic: '硬件 PM 转型决策', constraints: '时间 3 个月',
+    seeds: [{ id: 'G1', statement: '保留核心优势', coreLogic: '影像壁垒', premise: '有业务承接' }],
+    participant: { label: '挑刺者', badge: '风控', persona: '专找隐性风险' },
+    prior: '',
+  });
+  assert.ok(r2Prompt.indexOf('<剪枝后保留的种子') < r2Prompt.indexOf('专找隐性风险'), 'Round2 共享种子应位于动态人设之前');
+  assert.ok(!r2Prompt.includes('<此前公开输出'), '并行模式下空的 <此前公开输出> 块应自动剔除');
 });

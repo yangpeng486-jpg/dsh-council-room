@@ -423,6 +423,13 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     node.toolCalls = 0;
     node.sessionId = null;
     await emit(room);
+    let lastBroadcastAt = 0;
+    const pushLive = () => {
+      const nowTs = Date.now();
+      if (nowTs - lastBroadcastAt < 160) return;
+      lastBroadcastAt = nowTs;
+      try { broadcast(room); } catch {}
+    };
     try {
       const result = await runner.run({
         model: node.model,
@@ -432,13 +439,13 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         onEvent: (event) => {
           if (event.type === 'thinking' && event.text) {
             node.thinking = (node.thinking ? node.thinking + '\n' : '') + event.text;
-            void emit(room);
+            pushLive();
           } else if (event.type === 'text' && event.text) {
             node.liveText = (node.liveText ? node.liveText + '\n' : '') + event.text;
-            void emit(room);
+            pushLive();
           } else if (event.type === 'tool_call') {
             node.toolCalls = (node.toolCalls || 0) + 1;
-            void emit(room);
+            pushLive();
           }
         },
       });
@@ -1274,6 +1281,43 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       warnings: [],
     };
     await store.saveRoom(room);
+    // 异步并发提炼精炼短标题（不阻塞主流程；仅在未手填标题且原题较长时触发）
+    if (!String(input.title || '').trim() && idea.length > 18) {
+      setImmediate(async () => {
+        try {
+          const titlePrompt = `请把下面这段议题或背景提炼成一个 8–16 字的精炼中文短标题。只输出标题本身，不要引号、不要书名号、不要句号、不要任何解释：\n\n${idea.slice(0, 1200)}`;
+          const res = await runner.run({
+            model: hostModel,
+            prompt: titlePrompt,
+            timeoutSec: 25,
+          });
+          const cleaned = String(res?.text || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .find(Boolean) || '';
+          const shortTitle = cleaned
+            .replace(/^[#*\-\s「」『』《》"'“”【】]+/, '')
+            .replace(/[「」『』《》"'“”【】。！!？?：:；;\s]+$/, '')
+            .slice(0, 26);
+          if (shortTitle.length >= 2) {
+            room.title = shortTitle;
+            room.aiTitle = shortTitle;
+            const prev = emitChains.get(room.id) || Promise.resolve();
+            const next = prev.catch(() => {}).then(async () => {
+              const latest = await store.loadRoom(room.id);
+              if (!latest) return;
+              latest.title = shortTitle;
+              latest.aiTitle = shortTitle;
+              latest.updatedAt = Date.now();
+              latest.rev = (latest.rev || 0) + 1;
+              await store.saveRoom(latest);
+              try { broadcast(latest); } catch {}
+            });
+            emitChains.set(room.id, next.catch(() => {}));
+          }
+        } catch {}
+      });
+    }
     startBackground(room.id, () => runExclusive(room.id, () => startRoom(room)));
     return room;
   }

@@ -107,6 +107,7 @@ const state = {
   roomAddModel: '',
   roomAddPersona: 'none',
   roomAppendModel: '',
+  origIdeaOpen: false,
   composing: false,
   busy: false,
   submitting: false,
@@ -1380,7 +1381,13 @@ function renderRoom(room) {
         <div class="room-top-left">
           <button type="button" class="back-btn" data-action="go-home">← 返回首页</button>
           <div>
-            <div class="room-title-row"><h1>${esc(room.title || '未命名讨论')}</h1>${statusPill(room.status)}</div>
+            <div class="room-title-row">
+              <h1 title="${esc(room.title || '')}">${esc(room.title || '未命名讨论')}</h1>
+              ${statusPill(room.status)}
+              ${room.originalIdea && room.originalIdea.trim() !== String(room.title || '').trim()
+                ? `<button type="button" class="glass-pill" style="padding:3px 10px;font-size:11.5px" data-action="toggle-orig-idea">${state.origIdeaOpen ? '收起原题 ▴' : '查看原题 ▾'}</button>`
+                : ''}
+            </div>
             <p class="room-meta">${esc(fmtDate(room.createdAt))} · ${esc(modeLabel(room.preset?.mode))} · ${room.diversityMode === 'same_model_agents' ? '同模型分饰多角' : '多模型隔离'}${room.dualBlindHost ? ' · 双盲提炼' : ''}</p>
           </div>
         </div>
@@ -1406,6 +1413,7 @@ function renderRoom(room) {
     </div></div>
 
     <div class="page">
+      ${state.origIdeaOpen && room.originalIdea ? `<div class="orig-idea-box"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px"><span class="kicker">原始议题全文</span><button type="button" class="glass-pill" style="padding:2px 8px;font-size:11px" data-action="toggle-orig-idea">收起</button></div>${esc(room.originalIdea)}</div>` : ''}
       ${room.warnings?.length ? `<div class="notice warn">${room.warnings.map((w) => esc(w)).join('；')}</div>` : ''}
       ${body}
       <footer class="page-foot"><span>思想圆桌 · ${esc(room.id)}</span><span>最终决定权始终属于人</span></footer>
@@ -2010,6 +2018,7 @@ document.addEventListener('click', async (ev) => {
     } catch (e) { toast(e.message); }
     return;
   }
+  if (act === 'toggle-orig-idea') { state.origIdeaOpen = !state.origIdeaOpen; render(); return; }
   if (act === 'room-resummarize' && state.room) {
     state.busy = true; render();
     try {
