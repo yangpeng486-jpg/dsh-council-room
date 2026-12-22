@@ -102,3 +102,31 @@ test('多轮实时群聊：串行发言、隐藏 AI 模型身份、人类引导�
   const stopped = await orchestrator.stopRoom(created.id);
   assert.equal(stopped.status, 'ended');
 });
+
+test('群聊成员发言期间人类随时插话：不被覆盖、不撞 ID、下一位成员立即看到', async (t) => {
+  const { store, runner, orchestrator } = await tempHarness(t, { delayMs: 80 });
+  const created = await orchestrator.createRoom({
+    idea: '群聊中途插话并发测试',
+    presetId: 'group-chat',
+    chatRounds: 1,
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1'],
+  });
+  // 等第一位成员进入生成中（delayMs=80ms）时，人类连续发送两条插话
+  await new Promise((r) => setTimeout(r, 25));
+  await Promise.all([
+    orchestrator.postChatMessage(created.id, { content: '中途插话一：请先聚焦落地成本' }),
+    orchestrator.postChatMessage(created.id, { content: '中途插话二：补充一个时间约束' }),
+  ]);
+
+  const paused = await waitForStatus(store, created.id, 'chat_paused');
+  const humanMsgs = paused.chat.messages.filter((m) => m.role === 'human');
+  const agentMsgs = paused.chat.messages.filter((m) => m.role === 'agent');
+  assert.equal(humanMsgs.length, 2, '两条中途插话都应完整保留，不能被旧内存覆盖');
+  assert.equal(agentMsgs.length, 2, '两位 AI 成员都应完成发言');
+
+  const ids = paused.chat.messages.map((m) => m.id);
+  assert.equal(new Set(ids).size, ids.length, '所有消息 ID 不应冲突');
+
+  const secondPrompt = runner.stats.calls[1]?.prompt || '';
+  assert.ok(secondPrompt.includes('中途插话一：请先聚焦落地成本'), '下一位成员应立即看到人类中途插话');
+});

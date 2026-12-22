@@ -1145,11 +1145,11 @@ function renderChatTab(room) {
 
       ${!['done', 'ended'].includes(room.status) ? `<div class="chat-composer">
         <div class="chat-composer-row">
-          <textarea id="chat-input" rows="2" placeholder="以群主身份插话定性、追问或纠偏（⌘/Ctrl + Enter 发送）…">${esc(state.chatInput)}</textarea>
+          <textarea id="chat-input" rows="2" placeholder="随时插话定性、追问或纠偏（Enter 发送，Shift+Enter 换行）…">${esc(state.chatInput)}</textarea>
           <button type="button" class="btn btn-primary" data-action="chat-send">发送</button>
         </div>
         <div class="chat-composer-actions">
-          <span class="hint">成员彼此匿名（不知道对方是 AI），仅你可见底层模型。</span>
+          <span class="hint">${running ? '可随时发送消息：你的发言会立即上墙，下一位成员会第一时间看到并回应。' : '成员彼此匿名（不知道对方是 AI），仅你可见底层模型。'}</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${running
               ? `<button type="button" class="btn btn-warn btn-sm" data-action="chat-pause">⏸ 暂停</button>`
@@ -1314,8 +1314,20 @@ function renderRoom(room) {
 
 /* ───────────────────────────── Render & Events ───────────────────────────── */
 
+let pendingRenderAfterCompose = false;
+
 function render() {
   if (state.loading) return;
+  if (state.composing) {
+    pendingRenderAfterCompose = true;
+    return;
+  }
+  const activeEl = document.activeElement;
+  const activeId = activeEl && /^(INPUT|TEXTAREA)$/.test(activeEl.tagName) ? activeEl.id : '';
+  const selStart = activeId && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+  const selEnd = activeId && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+  const scrollTop = activeId ? activeEl.scrollTop : 0;
+
   if (state.loadError) {
     app.innerHTML = `<div class="studio-bg"><div class="page"><div class="notice error" style="margin-top:40px">${esc(state.loadError)}</div></div></div>`;
     return;
@@ -1324,6 +1336,17 @@ function render() {
   else if (state.view === 'archive') app.innerHTML = renderArchive();
   else if (state.view === 'room' && state.room) app.innerHTML = renderRoom(state.room);
   else app.innerHTML = renderHome();
+
+  if (activeId) {
+    const restored = document.getElementById(activeId);
+    if (restored && /^(INPUT|TEXTAREA)$/.test(restored.tagName)) {
+      try {
+        restored.focus({ preventScroll: true });
+        if (selStart != null && selEnd != null) restored.setSelectionRange(selStart, selEnd);
+        restored.scrollTop = scrollTop;
+      } catch {}
+    }
+  }
 }
 
 function closeSSE() { if (state.eventSource) { state.eventSource.close(); state.eventSource = null; } }
@@ -1407,11 +1430,22 @@ window.addEventListener('wheel', (ev) => {
   if (next !== state.galleryIndex) focusGallery(next);
 }, { passive: true });
 
+document.addEventListener('compositionstart', () => { state.composing = true; });
+document.addEventListener('compositionend', () => {
+  state.composing = false;
+  if (pendingRenderAfterCompose) {
+    pendingRenderAfterCompose = false;
+    render();
+  }
+});
+
 window.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && ev.target?.id === 'chat-input' && state.room) {
-    ev.preventDefault();
-    document.querySelector('[data-action="chat-send"]')?.click();
-    return;
+  if (ev.key === 'Enter' && !ev.isComposing && ev.target?.id === 'chat-input' && state.room) {
+    if (!ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+      ev.preventDefault();
+      document.querySelector('[data-action="chat-send"]')?.click();
+      return;
+    }
   }
   if (state.view !== 'home') return;
   if (ev.key === 'Escape' && (state.configOpen || state.guideOpen || state.openDropdown)) {
@@ -1782,11 +1816,21 @@ document.addEventListener('click', async (ev) => {
     state.busy = false; render(); return;
   }
   if (act === 'chat-send' && state.room) {
-    if (!state.chatInput.trim()) return;
+    const content = state.chatInput.trim();
+    if (!content) return;
+    const wasRunning = state.room.status === 'chat_running';
+    state.chatInput = '';
+    const inputEl = document.getElementById('chat-input');
+    if (inputEl) inputEl.value = '';
     try {
-      state.room = await api(`./api/rooms/${state.room.id}/chat/message`, { method: 'POST', body: { content: state.chatInput.trim() } });
-      state.chatInput = ''; render();
-    } catch (e) { toast(e.message); }
+      state.room = await api(`./api/rooms/${state.room.id}/chat/message`, { method: 'POST', body: { content } });
+      render();
+      if (wasRunning) toast('已发送，下一位成员将立即看到并回应', 'ok');
+    } catch (e) {
+      state.chatInput = content;
+      toast(e.message);
+      render();
+    }
     return;
   }
   if (act === 'chat-pause' && state.room) {

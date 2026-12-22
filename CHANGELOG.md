@@ -4,6 +4,11 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-22
+
+### Fixed
+- **群聊随时插话不丢失、不打断输入**：修复成员发言生成期间发送人类消息会被旧内存状态覆盖或撞 ID 的并发竞态，确保消息立即上墙并在下一位成员发言时第一时间被看到；连续发消息改为串行排队不再报 409；SSE 刷新时保留输入框焦点、光标与中文输入法组合态，支持直接 `Enter` 发送（`Shift+Enter` 换行）。
+
 ## [0.2.2] - 2026-12-22
 
 ### Fixed

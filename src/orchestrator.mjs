@@ -773,6 +773,26 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     await emit(room);
   }
 
+  function syncExternalChatMessages(room, fresh) {
+    if (!fresh?.chat?.messages?.length) return;
+    const seen = new Set(room.chat.messages.map((m) => m.id));
+    for (const m of fresh.chat.messages) {
+      if (!seen.has(m.id)) {
+        room.chat.messages.push(m);
+        seen.add(m.id);
+      }
+    }
+  }
+
+  function nextChatMsgId(messages) {
+    let maxN = messages.length;
+    for (const m of messages) {
+      const match = /^m(\d+)$/.exec(String(m?.id || ''));
+      if (match) maxN = Math.max(maxN, Number(match[1]));
+    }
+    return `m${maxN + 1}`;
+  }
+
   /** 多轮实时群聊：串行发言 + 自主引用回复 + 人类随时介入。 */
   async function runChatTurns(room, count = null) {
     const participants = Array.isArray(room.participants) && room.participants.length
@@ -789,6 +809,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     for (let i = 0; i < totalTurns; i++) {
       // 检查是否被人类暂停或结束
       const fresh = await store.loadRoom(room.id);
+      syncExternalChatMessages(room, fresh);
       if (fresh?.chat?.paused || ['ended', 'done', 'awaiting_decision', 'reviewing'].includes(fresh?.status)) {
         room.chat.paused = true;
         room.chat.speakingAgentId = null;
@@ -796,10 +817,6 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         room.status = 'chat_paused';
         await emit(room);
         return;
-      }
-      // 同步外部插入的人类消息
-      if (fresh?.chat?.messages?.length > room.chat.messages.length) {
-        room.chat.messages = fresh.chat.messages;
       }
       const p = participants[i % participants.length];
       room.chat.speakingAgentId = p.agentId;
@@ -821,6 +838,10 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
           timeoutSec: room.timeoutSec,
           signal: getSignal(room.id),
         });
+        // 模型生成期间人类可能随时插话：先同步最新消息，避免覆盖人类发言或撞 ID
+        const afterFresh = await store.loadRoom(room.id);
+        syncExternalChatMessages(room, afterFresh);
+        if (afterFresh?.chat?.paused) room.chat.paused = true;
         const durationMs = result.durationMs ?? (Date.now() - startedAt);
         const parsed = extractJson(String(result.text || ''));
         const content = String(parsed?.content || result.text || '').trim();
@@ -828,7 +849,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         const replyTo = parsed?.replyTo && validIds.has(String(parsed.replyTo)) ? String(parsed.replyTo) : null;
         const stance = String(parsed?.stance || (isFirst ? '观点' : '回应')).trim().slice(0, 12);
         const msg = {
-          id: `m${room.chat.messages.length + 1}`,
+          id: nextChatMsgId(room.chat.messages),
           role: 'agent',
           round: room.chat.currentRound,
           agentId: p.agentId,
@@ -856,9 +877,11 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
           ok: true,
         });
       } catch (error) {
+        const afterFresh = await store.loadRoom(room.id);
+        syncExternalChatMessages(room, afterFresh);
         const durationMs = Date.now() - startedAt;
         room.chat.messages.push({
-          id: `m${room.chat.messages.length + 1}`,
+          id: nextChatMsgId(room.chat.messages),
           role: 'system',
           round: room.chat.currentRound,
           agentId: p.agentId,
@@ -881,6 +904,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       room.chat.speakingAgentId = null;
       await emit(room);
     }
+    const endFresh = await store.loadRoom(room.id);
+    syncExternalChatMessages(room, endFresh);
     room.chat.status = 'paused';
     room.chat.paused = true;
     room.status = 'chat_paused';
@@ -888,7 +913,9 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   }
 
   async function postChatMessage(roomId, payload = {}) {
-    return runExclusive(roomId, async () => {
+    // 串行排队写入，允许用户在 AI 发言过程中随时连续发消息，不报 409 冲突
+    const prev = emitChains.get(roomId) || Promise.resolve();
+    const task = prev.catch(() => {}).then(async () => {
       const room = await store.loadRoom(roomId);
       if (!room) throw httpError('讨论不存在', 404);
       if (room.preset?.mode !== 'chat') throw httpError('仅群聊模式支持插入消息', 400);
@@ -896,7 +923,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       if (!content) throw httpError('消息不能为空', 400);
       room.chat = room.chat || newChat(room.chatRounds || 2);
       const msg = {
-        id: `m${room.chat.messages.length + 1}`,
+        id: nextChatMsgId(room.chat.messages),
         role: 'human',
         round: room.chat.currentRound || 1,
         agentId: 'human',
@@ -910,9 +937,14 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         at: Date.now(),
       };
       room.chat.messages.push(msg);
-      await emit(room);
+      room.updatedAt = Date.now();
+      room.rev = (room.rev || 0) + 1;
+      await store.saveRoom(room);
+      try { broadcast(room); } catch {}
       return room;
     });
+    emitChains.set(roomId, task.catch(() => {}));
+    return task;
   }
 
   async function controlChat(roomId, payload = {}) {
