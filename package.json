@@ -1,0 +1,81 @@
+{
+  "name": "dsh-roundtable",
+  "displayName": "思想圆桌 · Roundtable",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness 多 Agent 碰撞与匿名实时群聊插件：支持双盲议题提炼、独立作答、观点挑选、跨视角重构、匿名群聊、角色库、历史归档热点图与 Token/积分统计。",
+  "author": "yangpeng486-jpg",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangpeng486-jpg/dsh-roundtable.git"
+  },
+  "homepage": "https://github.com/yangpeng486-jpg/dsh-roundtable#readme",
+  "bugs": {
+    "url": "https://github.com/yangpeng486-jpg/dsh-roundtable/issues"
+  },
+  "type": "module",
+  "main": "src/plugin-host.mjs",
+  "bin": {
+    "dsh-roundtable": "server.mjs"
+  },
+  "exports": {
+    ".": "./src/plugin-host.mjs",
+    "./client": "./src/plugin-client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "server.mjs",
+    "cordis.patch.yml",
+    "src",
+    "public",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-modules"
+      ],
+      "immediately": false
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-agent",
+    "roundtable",
+    "brainstorm",
+    "group-chat"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2",
+    "@deepseek-ai/dsh-host-webserver": ">=0.1.5-rc.1",
+    "@deepseek-ai/dsh-client-modules": ">=0.1.5-rc.1",
+    "@deepseek-ai/dsh-llm": ">=0.1.5-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-host-webserver": { "optional": true },
+    "@deepseek-ai/dsh-client-modules": { "optional": true },
+    "@deepseek-ai/dsh-llm": { "optional": true }
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "preview": "node scripts/preview-mock.mjs",
+    "smoke": "node scripts/real-smoke.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check:pii": "node scripts/check-pii.mjs",
+    "prepack": "npm run check:pii && npm test"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.1.5-rc.1"
+  }
+}

@@ -1,0 +1,7 @@
+# 思想圆桌（dsh-roundtable）DSH Web 插件配置
+# 挂载到现有 DSH Web 服务 /roundtable/，并在侧边栏注册入口。
+- insert:
+    - id: roundtable
+      name: dsh-roundtable
+      config:
+        mountPrefix: /roundtable

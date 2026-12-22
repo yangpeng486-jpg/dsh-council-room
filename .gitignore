@@ -1,0 +1,10 @@
+# 运行时与个人数据（绝不提交到公开仓库）
+data/
+.preview/
+tmp/
+
+# 依赖与构建产物
+node_modules/
+*.tgz
+*.log
+.DS_Store

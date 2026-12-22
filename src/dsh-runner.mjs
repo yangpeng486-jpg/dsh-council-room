@@ -1,0 +1,350 @@
+/**
+ * DSH headless 模型调用器。
+ *
+ * 每个节点 = 一个独立的 `dsh --profile council --json -` 进程：
+ *  - 全新临时工作目录，上下文严格隔离；
+ *  - 模型通过 COUNCIL_WORKBUDDY_MODEL 选择（council profile 的 workbuddy 适配器）；
+ *  - 解析 NDJSON 事件流（thinking / text / status / tool_call / final）；
+ *  - 单个节点超时或失败只影响自己，由 Promise.allSettled 的调用方收集。
+ */
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, access, readFile, writeFile } from 'node:fs/promises';
+import { constants as FS } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import process from 'node:process';
+import { providerForModel } from './models.mjs';
+import { normalizeUsage } from './usage.mjs';
+
+const defaultPath = [
+  dirname(process.execPath),
+  join(homedir(), '.local', 'bin'),
+  process.env.PATH,
+].filter(Boolean).join(':');
+
+function tail(text, size = 2400) {
+  const value = String(text ?? '').trim();
+  return value.length > size ? '…' + value.slice(-size) : value;
+}
+
+function fail(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+async function resolveDshBin(explicit) {
+  const sameDirDsh = join(dirname(process.execPath), 'dsh');
+  const candidates = [explicit, process.env.DSH_BIN, sameDirDsh, join(homedir(), '.local', 'bin', 'dsh'), 'dsh'].filter(Boolean);
+  for (const candidate of candidates) {
+    if (!candidate.includes('/')) return candidate;
+    try {
+      await access(candidate, FS.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return 'dsh';
+}
+
+export function createDshRunner(options = {}) {
+  const explicitProfile = options.profile || process.env.DSH_ROUNDTABLE_PROFILE || process.env.DSH_COUNCIL_PROFILE || '';
+  const dshHome = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'));
+  const defaultTimeoutSec = Number(options.defaultTimeoutSec || 300);
+  let binPromise = null;
+  let profilePromise = null;
+  let overlayPromise = null;
+  const getBin = () => {
+    if (!binPromise) binPromise = resolveDshBin(options.bin);
+    return binPromise;
+  };
+  async function resolveProfile() {
+    if (explicitProfile) return explicitProfile;
+    for (const candidate of ['council', 'headless', 'web']) {
+      if (await fileExists(join(dshHome, 'profiles', candidate, 'package.json'))
+        || await fileExists(join(dshHome, 'profiles', candidate, 'cordis.patch.yml'))) {
+        return candidate;
+      }
+    }
+    return 'web';
+  }
+  const getProfile = () => {
+    if (!profilePromise) profilePromise = resolveProfile();
+    return profilePromise;
+  };
+
+  async function fileExists(path) {
+    try { await access(path, FS.R_OK); return true; } catch { return false; }
+  }
+
+  /**
+   * 为每次调用生成一个运行时 patch：
+   *  - agent-default-model 的 provider / model 改由环境变量决定，这样同一个 profile 可以
+   *    混用 WorkBuddy 国模与 agy-next 的 Gemini；
+   *  - council profile 本身没有 agy-next 时，自动从 web/desktop profile 的 node_modules
+   *    插入一条 agy-next 插件行（只加在本次进程的 --patch 里，不改用户 profile）。
+   */
+  async function prepareOverlay() {
+    if (process.env.COUNCIL_OVERLAY_PATH) {
+      return { path: resolve(process.env.COUNCIL_OVERLAY_PATH), agyAvailable: true, inserted: false };
+    }
+    const profile = await getProfile();
+    const profileDir = join(dshHome, 'profiles', profile);
+    let bundles = [];
+    try {
+      const pkg = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'));
+      bundles = pkg?.dsh?.profile?.bundles || [];
+    } catch {}
+    let insert = '';
+    let agyAvailable = bundles.includes('agy-next');
+    if (!agyAvailable) {
+      const candidates = [];
+      if (process.env.AGY_NEXT_PLUGIN) {
+        const p = resolve(process.env.AGY_NEXT_PLUGIN);
+        candidates.push(p.endsWith('.js') ? p : join(p, 'lib', 'index.js'));
+      }
+      candidates.push(join(profileDir, 'node_modules', 'agy-next', 'lib', 'index.js'));
+      candidates.push(join(dshHome, 'profiles', 'web', 'node_modules', 'agy-next', 'lib', 'index.js'));
+      candidates.push(join(dshHome, 'profiles', 'desktop', 'node_modules', 'agy-next', 'lib', 'index.js'));
+      for (const entry of candidates) {
+        if (!(await fileExists(entry))) continue;
+        agyAvailable = true;
+        insert = `- insert:\n    - id: agy-next\n      name: ${JSON.stringify(entry)}\n      config: {}\n`;
+        break;
+      }
+    }
+    // 发散节点默认纯文本思考：关闭本 profile 中所有面向模型的工具插件。
+    // 可用 COUNCIL_ALLOW_TOOLS=1 关闭这一层限制（调试时使用）。
+    const toolRows = [
+      'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-skill',
+      'tool-agent-team', 'tool-subagent-control', 'tool-subagent', 'tool-subagent-fork',
+      'tool-workflow', 'tool-todo', 'tool-goal', 'tool-web',
+    ];
+    const disableTools = process.env.COUNCIL_ALLOW_TOOLS === '1'
+      ? ''
+      : toolRows.map((id) => `- id: ${id}\n  disabled: true\n`).join('');
+    const content = `# generated by 众议厅 · 运行时 overlay，不改任何 profile 文件\n` +
+      `- id: agent-default-model\n  config:\n    provider: !!js process.env.COUNCIL_PROVIDER || 'workbuddy'\n    model: !!js process.env.COUNCIL_MODEL || process.env.COUNCIL_WORKBUDDY_MODEL || 'deepseek-v4.1-flash'\n` +
+      disableTools +
+      insert;
+    const file = join(tmpdir(), `dsh-roundtable-overlay-${process.pid}.yml`);
+    await writeFile(file, content, 'utf8');
+    return { path: file, agyAvailable, inserted: Boolean(insert) };
+  }
+
+  const getOverlay = () => {
+    if (!overlayPromise) overlayPromise = prepareOverlay();
+    return overlayPromise;
+  };
+
+  /**
+   * @param {object} args
+   * @param {string} args.model  WorkBuddy 模型 id
+   * @param {string} args.prompt 完整、自包含的任务书
+   * @param {number} [args.timeoutSec]
+   * @param {(event: object) => void} [args.onEvent]
+   * @param {AbortSignal} [args.signal]
+   * @param {string} [args.bin]
+   */
+  function run({ model, prompt, timeoutSec, onEvent, signal, bin, provider }) {
+    const timeoutMs = Math.max(10_000, Number(timeoutSec || defaultTimeoutSec) * 1000);
+    return (async () => {
+      if (!model) throw fail('缺少模型 id', 'BAD_ARGS');
+      if (!String(prompt ?? '').trim()) throw fail('缺少 prompt', 'BAD_ARGS');
+      if (signal?.aborted) throw fail('调用被取消', 'ABORTED');
+      const dshBin = bin || await getBin();
+      const profile = await getProfile();
+      const overlay = await getOverlay();
+      const resolvedProvider = provider || providerForModel(model);
+      if (resolvedProvider === 'agy-next' && !overlay.agyAvailable) {
+        throw fail(
+          `模型 ${model} 需要 agy-next provider，但当前 DSH profile（${profile}）未加载 agy-next，且未在 web/desktop profile 中找到该插件。请安装 agy-next 或设置 AGY_NEXT_PLUGIN 后重试。`,
+          'MISSING_PROVIDER',
+        );
+      }
+      const cwd = await mkdtemp(join(tmpdir(), 'dsh-roundtable-'));
+      const startedAt = Date.now();
+      try {
+        return await new Promise((resolve, reject) => {
+          let settled = false;
+          let timedOut = false;
+          let aborted = false;
+          let exited = false;
+          let stderr = '';
+          let finalEvent = null;
+          let finalText = '';
+          let sessionId = null;
+          let rawUsage = null;
+          const thinkingParts = [];
+          const textParts = [];
+          const toolCalls = [];
+          let eventCount = 0;
+
+          let child;
+          try {
+            child = spawn(
+              dshBin,
+              ['--profile', profile, '--patch', overlay.path, '--approval-policy', 'never', '--json', '-'],
+              {
+                cwd,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                env: {
+                  ...process.env,
+                  PATH: process.env.PATH ? `${defaultPath}` : defaultPath,
+                  COUNCIL_PROVIDER: resolvedProvider,
+                  COUNCIL_MODEL: model,
+                  // 兼容原有 council MCP / overlay 的旧变量
+                  COUNCIL_WORKBUDDY_MODEL: model,
+                  NO_COLOR: '1',
+                },
+              },
+            );
+          } catch (error) {
+            reject(fail(`无法启动 DSH：${error?.message || error}`, 'SPAWN_ERROR'));
+            return;
+          }
+
+          const finish = (fn) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+            fn();
+          };
+
+          const killChild = (why) => {
+            if (exited) return;
+            try { child.kill('SIGTERM'); } catch {}
+            setTimeout(() => {
+              if (exited) return;
+              try { child.kill('SIGKILL'); } catch {}
+            }, 5000).unref();
+          };
+
+          const timer = setTimeout(() => {
+            timedOut = true;
+            killChild('timeout');
+            // 给子进程 5 秒收尾；close 事件通常先到。如果没到，到点强制结束。
+            setTimeout(() => {
+              finish(() => reject(fail(`节点 ${model} 超过 ${Math.round(timeoutMs / 1000)} 秒未返回，已终止。`, 'TIMEOUT')));
+            }, 5500).unref();
+          }, timeoutMs);
+
+          const onAbort = () => {
+            aborted = true;
+            killChild('abort');
+            finish(() => reject(fail('调用被取消', 'ABORTED')));
+          };
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+          child.on('error', (error) => {
+            finish(() => reject(fail(`无法启动 DSH (${dshBin})：${error.message}`, 'SPAWN_ERROR')));
+          });
+
+          const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+          rl.on('line', (line) => {
+            if (!line.trim()) return;
+            let event;
+            try { event = JSON.parse(line); } catch { return; }
+            eventCount++;
+            switch (event?.type) {
+              case 'session':
+                sessionId = event.sessionId || null;
+                break;
+              case 'thinking': {
+                const text = String(event.text ?? '');
+                if (text) thinkingParts.push(text);
+                break;
+              }
+              case 'text': {
+                const text = String(event.text ?? '');
+                if (text) textParts.push(text);
+                break;
+              }
+              case 'tool_call': {
+                const name = event.name || event.tool || 'tool';
+                toolCalls.push(name);
+                break;
+              }
+              case 'final':
+                finalEvent = event;
+                finalText = String(event.text ?? '');
+                if (event.usage) rawUsage = event.usage;
+                break;
+              default:
+                if (event?.usage) rawUsage = event.usage;
+                break;
+            }
+            if (onEvent) {
+              try {
+                onEvent({
+                  type: event?.type || 'unknown',
+                  phase: event?.phase,
+                  text: event?.text ? String(event.text) : undefined,
+                  name: event?.name || event?.tool,
+                  reasonKind: event?.reason?.kind,
+                  finalReason: event?.type === 'final' ? event?.reason : undefined,
+                  sessionId: event?.sessionId,
+                  raw: event,
+                });
+              } catch {}
+            }
+          });
+
+          child.stderr.on('data', (chunk) => {
+            if (stderr.length < 120_000) stderr += String(chunk);
+          });
+
+          child.stdin.on('error', () => {});
+          child.stdin.end(String(prompt));
+
+          child.on('close', (code, sig) => {
+            exited = true;
+            const durationMs = Date.now() - startedAt;
+            if (timedOut) {
+              finish(() => reject(fail(`节点 ${model} 超过 ${Math.round(timeoutMs / 1000)} 秒未返回，已终止。`, 'TIMEOUT')));
+              return;
+            }
+            if (aborted) {
+              finish(() => reject(fail('调用被取消', 'ABORTED')));
+              return;
+            }
+            const reasonKind = finalEvent?.reason?.kind;
+            if (code !== 0) {
+              const detail = tail(stderr) || tail(finalText) || tail(textParts.join('\n'));
+              finish(() => reject(fail(`DSH headless 退出码 ${code ?? 'null'}${sig ? ` (${sig})` : ''}${detail ? `：\n${detail}` : ''}`, 'EXIT')));
+              return;
+            }
+            if (finalEvent && reasonKind && reasonKind !== 'completed') {
+              const detail = tail(stderr) || tail(finalText);
+              finish(() => reject(fail(`模型回合未正常完成（${reasonKind}）${detail ? `：\n${detail}` : ''}`, 'TURN_FAILED')));
+              return;
+            }
+            const text = (finalText || textParts.join('\n')).trim();
+            if (!text) {
+              finish(() => reject(fail(`节点 ${model} 返回了空回复${stderr ? `：\n${tail(stderr)}` : ''}`, 'EMPTY')));
+              return;
+            }
+            finish(() => resolve({
+              ok: true,
+              model,
+              text,
+              thinking: thinkingParts.join('\n').trim(),
+              sessionId,
+              durationMs,
+              eventCount,
+              toolCalls,
+              usage: normalizeUsage({ rawUsage, promptText: prompt, outputText: text, thinkingText: thinkingParts.join('\n') }),
+              stderr: stderr ? tail(stderr) : '',
+              finalReason: finalEvent?.reason ?? null,
+            }));
+          });
+        });
+      } finally {
+        await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+  }
+
+  return { run, profile: explicitProfile || 'auto' };
+}
