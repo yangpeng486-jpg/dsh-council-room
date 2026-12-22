@@ -1065,10 +1065,13 @@ function renderPruneTab(room) {
       </div>
       ${interactive ? `<div class="roster-bar">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-          <div><span class="kicker">中途可调阵容</span><h3 style="margin:2px 0 0;font-size:14.5px">调整第 2 轮模型池、裁决模型或追加补答第 1 轮</h3></div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><span class="kicker">中途可调阵容</span><h3 style="margin:2px 0 0;font-size:14.5px">调整主持人、第 2 轮模型池、裁决模型或追加补答</h3></div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="hint">主持模型</span>
+            <div style="min-width:165px">${renderGlassDropdown('room-host-model', room.hostModel, state.models.map((m) => ({ value: m.id, label: m.name })), { compact: true })}</div>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="room-resummarize" ${state.busy ? 'disabled' : ''} title="使用当前主持模型重新汇总第 1 轮已有观点">↻ 重新汇总</button>
             <span class="hint">裁决模型</span>
-            <div style="min-width:170px">${renderGlassDropdown('room-arbiter-model', room.arbiterModel || room.hostModel, state.models.map((m) => ({ value: m.id, label: m.name })), { compact: true })}</div>
+            <div style="min-width:165px">${renderGlassDropdown('room-arbiter-model', room.arbiterModel || room.hostModel, state.models.map((m) => ({ value: m.id, label: m.name })), { compact: true })}</div>
           </div>
         </div>
         <div class="roster-row">
@@ -1187,10 +1190,19 @@ function renderChatTab(room) {
         }).join('')}
         ${running && speaking ? `<div class="chat-msg">
           ${modelBadge(speaking.model, 'sm')}
-          <div class="typing-bubble">
-            <span><strong>${esc(speaking.chatAlias || speaking.label)}</strong> 正在输入中</span>
-            <span class="typing-dots"><i></i><i></i><i></i></span>
-          </div>
+          ${chat.streamingText
+            ? `<div class="chat-bubble is-streaming">
+                <div class="chat-meta">
+                  <strong>${esc(speaking.chatAlias || speaking.label)}</strong>
+                  ${speaking.badge ? `<span class="tag accent">${esc(speaking.badge)}</span>` : ''}
+                  <span class="hint">正在发言…</span>
+                </div>
+                <div class="chat-content">${formatChatContentHtml(chat.streamingText, participants)}<span class="stream-cursor"></span></div>
+              </div>`
+            : `<div class="typing-bubble">
+                <span><strong>${esc(speaking.chatAlias || speaking.label)}</strong> 正在输入中</span>
+                <span class="typing-dots"><i></i><i></i><i></i></span>
+              </div>`}
         </div>` : (!msgs.length ? `<div class="placeholder-block"><span class="spinner"></span>等待第一位成员发言…</div>` : '')}
       </div>
 
@@ -1668,7 +1680,12 @@ document.addEventListener('click', async (ev) => {
     else if (id === 'room-add-model') state.roomAddModel = val;
     else if (id === 'room-add-persona') state.roomAddPersona = val;
     else if (id === 'room-append-model') state.roomAppendModel = val;
-    else if (id === 'room-arbiter-model' && state.room) {
+    else if (id === 'room-host-model' && state.room) {
+      api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { hostModel: val } })
+        .then((updated) => { state.room = updated; toast(`已切换主持模型为 ${modelName(val)}`, 'ok'); render(); })
+        .catch((e) => toast(e.message));
+      render(); return;
+    } else if (id === 'room-arbiter-model' && state.room) {
       api(`./api/rooms/${state.room.id}/roster`, { method: 'POST', body: { arbiterModel: val } })
         .then((updated) => { state.room = updated; toast(`已切换为 ${modelName(val)}`, 'ok'); render(); })
         .catch((e) => toast(e.message));
@@ -1868,6 +1885,8 @@ document.addEventListener('click', async (ev) => {
         } : undefined,
       };
       const room = await api('./api/rooms', { method: 'POST', body });
+      state.draft.idea = '';
+      localStorage.removeItem(LS_IDEA);
       state.submitting = false; openRoom(room.id);
     } catch (e) { state.submitting = false; render(); toast(e.message); }
     return;
@@ -1990,6 +2009,14 @@ document.addEventListener('click', async (ev) => {
       render();
     } catch (e) { toast(e.message); }
     return;
+  }
+  if (act === 'room-resummarize' && state.room) {
+    state.busy = true; render();
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/resummarize`, { method: 'POST', body: {} });
+      toast(`已使用 ${modelName(state.room.hostModel)} 重新汇总第 1 轮观点`, 'ok');
+    } catch (e) { toast(e.message); }
+    state.busy = false; render(); return;
   }
   if (act === 'room-append-r1' && state.room) {
     const model = state.roomAppendModel || state.models.find((m) => !(state.room.models || []).includes(m.id))?.id || state.models[0]?.id;

@@ -197,4 +197,71 @@ test('深度碰撞中途调整二轮模型池、裁决模型，并追加模型�
   const reSummarized = await waitForStatus(store, created.id, 'awaiting_prune');
   assert.ok(reSummarized.round1.nodes['kimi-k3-1'], '追加的新模型应写入第 1 轮节点');
   assert.equal(reSummarized.round1.nodes['kimi-k3-1'].status, 'done');
+
+  // 中途更换主持人并触发重新汇总
+  await orchestrator.updateRoster(created.id, { hostModel: 'glm-5.4' });
+  await orchestrator.resummarizeRound1(created.id);
+  const afterResum = await waitForStatus(store, created.id, 'awaiting_prune');
+  assert.equal(afterResum.hostModel, 'glm-5.4');
+});
+
+test('v0.4 架构优化：ctx.llm 进程内流式直调 + 群聊滑动窗口 + Prefix Cache 前缀排序', async () => {
+  const { createDshRunner } = await import('../src/dsh-runner.mjs');
+  const { formatChatHistory, buildChatTurnPrompt } = await import('../src/prompts.mjs');
+  const { builtinPreset } = await import('../src/presets.mjs');
+
+  // 1. 进程内 ctx.llm 流式直调（零子进程冷启动）
+  const deltas = [];
+  const mockCtx = {
+    get(key) {
+      if (key !== 'llm') return null;
+      return {
+        async prepareCall({ provider, model }) {
+          return {
+            config: { provider, model },
+            async *stream() {
+              yield { type: 'reasoning-delta', text: '思考中' };
+              yield { type: 'text-delta', text: '{"replyTo":null,' };
+              yield { type: 'text-delta', text: '"stance":"新视角","content":"直调成功"}' };
+              yield { type: 'finish', usage: { inputTokens: 120, outputTokens: 35, totalTokens: 155 } };
+            },
+          };
+        },
+      };
+    },
+  };
+  const runner = createDshRunner({ ctx: mockCtx });
+  const res = await runner.run({
+    model: 'deepseek-v4.1-flash',
+    prompt: '测试进程内直调',
+    onEvent: (ev) => { if (ev.type === 'text') deltas.push(ev.text); },
+  });
+  assert.equal(res.inProcess, true);
+  assert.equal(deltas.length, 2);
+  assert.ok(res.text.includes('直调成功'));
+  assert.equal(res.usage.totalTokens, 155);
+
+  // 2. 群聊滑动窗口：保留全部人类发言 + 最近 N 条完整原文，早期 AI 发言折叠
+  const msgs = [
+    { id: 'm1', role: 'agent', chatAlias: '林舟', stance: '观点', content: '第一条很长的早期发言内容'.repeat(8) },
+    { id: 'm2', role: 'human', stance: '定性引导', content: '人类群主的早期关键约束必须完整保留！' },
+    ...Array.from({ length: 11 }, (_, idx) => ({
+      id: `m${idx + 3}`, role: 'agent', chatAlias: '苏禾', stance: '补充', content: `第 ${idx + 3} 条讨论内容`,
+    })),
+  ];
+  const history = formatChatHistory(msgs, { windowSize: 10 });
+  assert.ok(history.includes('早期讨论要点折叠'), '超过窗口应折叠早期发言');
+  assert.ok(history.includes('人类群主的早期关键约束必须完整保留！'), '早期人类群主引导必须完整保留');
+  assert.ok(history.includes('[m13]'), '近期发言应完整保留');
+
+  // 3. Prefix Cache 顺序：讨论议题与历史记录必须位于动态 personaBlock 之前
+  const prompt = buildChatTurnPrompt(builtinPreset('group-chat'), {
+    topic: '测试缓存前缀',
+    messages: msgs.slice(-2),
+    participant: { chatAlias: '林舟', label: '林舟', badge: '研发', persona: '关注性能' },
+    isFirst: false,
+  });
+  assert.ok(prompt.indexOf('关注性能') > 0, '动态人设应出现在 prompt 中');
+  assert.ok(prompt.indexOf('<讨论议题>') < prompt.indexOf('关注性能'), '共享议题前缀应位于动态人设之前');
+  assert.ok(prompt.indexOf('<目前群聊记录') < prompt.indexOf('关注性能'), '共享聊天记录前缀应位于动态人设之前');
 });

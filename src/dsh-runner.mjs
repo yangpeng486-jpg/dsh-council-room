@@ -7,6 +7,7 @@
  *  - 解析 NDJSON 事件流（thinking / text / status / tool_call / final）；
  *  - 单个节点超时或失败只影响自己，由 Promise.allSettled 的调用方收集。
  */
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, access, readFile, writeFile } from 'node:fs/promises';
 import { constants as FS } from 'node:fs';
@@ -48,6 +49,7 @@ async function resolveDshBin(explicit) {
 }
 
 export function createDshRunner(options = {}) {
+  const hostCtx = options.ctx || null;
   const explicitProfile = options.profile || process.env.DSH_ROUNDTABLE_PROFILE || process.env.DSH_COUNCIL_PROFILE || '';
   const dshHome = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'));
   const defaultTimeoutSec = Number(options.defaultTimeoutSec || 300);
@@ -146,16 +148,89 @@ export function createDshRunner(options = {}) {
    * @param {AbortSignal} [args.signal]
    * @param {string} [args.bin]
    */
+  async function runInProcessLlm({ model, provider, prompt, timeoutMs, onEvent, signal }) {
+    const llm = hostCtx?.get?.('llm');
+    if (!llm || typeof llm.prepareCall !== 'function') return null;
+    const ac = new AbortController();
+    let timedOut = false;
+    const onAbort = () => ac.abort();
+    if (signal) {
+      if (signal.aborted) throw fail('调用被取消', 'ABORTED');
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, timeoutMs);
+    const startedAt = Date.now();
+    try {
+      let call;
+      try {
+        call = await llm.prepareCall({ provider, model, maxTokens: 4096 }, ac.signal);
+      } catch (prepErr) {
+        // 若当前宿主 profile 未挂载该 provider，回退到子进程 overlay 方案
+        if (ac.signal.aborted) throw prepErr;
+        return null;
+      }
+      let text = '';
+      let thinking = '';
+      let rawUsage = null;
+      const sessionId = `dsh-council-room-${randomUUID()}`;
+      for await (const chunk of call.stream({
+        ...call.config,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'dsh-council-room' } }],
+        sessionId,
+        signal: ac.signal,
+      })) {
+        if (!chunk || typeof chunk !== 'object') continue;
+        if (chunk.type === 'text-delta' && chunk.text) {
+          text += chunk.text;
+          try { onEvent?.({ type: 'text', text: chunk.text }); } catch {}
+        } else if ((chunk.type === 'reasoning-delta' || chunk.type === 'thinking-delta') && chunk.text) {
+          thinking += chunk.text;
+          try { onEvent?.({ type: 'thinking', text: chunk.text }); } catch {}
+        } else if (chunk.type === 'finish') {
+          if (chunk.usage && typeof chunk.usage === 'object') rawUsage = chunk.usage;
+          if (['error', 'aborted'].includes(chunk.reason?.kind)) {
+            throw new Error(chunk.reason.failure?.message || '宿主模型调用失败');
+          }
+        }
+      }
+      const durationMs = Date.now() - startedAt;
+      const usage = normalizeUsage({ rawUsage, promptText: prompt, outputText: text, thinkingText: thinking });
+      return {
+        model,
+        text: text.trim(),
+        thinking: thinking.trim(),
+        durationMs,
+        sessionId,
+        usage,
+        inProcess: true,
+      };
+    } catch (err) {
+      if (timedOut) throw fail(`模型响应超时（>${Math.round(timeoutMs / 1000)}s）`, 'TIMEOUT');
+      if (signal?.aborted) throw fail('调用被取消', 'ABORTED');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   function run({ model, prompt, timeoutSec, onEvent, signal, bin, provider }) {
     const timeoutMs = Math.max(10_000, Number(timeoutSec || defaultTimeoutSec) * 1000);
     return (async () => {
       if (!model) throw fail('缺少模型 id', 'BAD_ARGS');
       if (!String(prompt ?? '').trim()) throw fail('缺少 prompt', 'BAD_ARGS');
       if (signal?.aborted) throw fail('调用被取消', 'ABORTED');
+      const resolvedProvider = provider || providerForModel(model);
+      if (hostCtx && process.env.COUNCIL_DISABLE_INPROCESS_LLM !== '1') {
+        const direct = await runInProcessLlm({ model, provider: resolvedProvider, prompt, timeoutMs, onEvent, signal });
+        if (direct) return direct;
+      }
       const dshBin = bin || await getBin();
       const profile = await getProfile();
       const overlay = await getOverlay();
-      const resolvedProvider = provider || providerForModel(model);
       if (resolvedProvider === 'agy-next' && !overlay.agyAvailable) {
         throw fail(
           `模型 ${model} 需要 agy-next provider，但当前 DSH profile（${profile}）未加载 agy-next，且未在 web/desktop profile 中找到该插件。请安装 agy-next 或设置 AGY_NEXT_PLUGIN 后重试。`,

@@ -845,6 +845,21 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     return found;
   }
 
+  function extractStreamingChatContent(raw) {
+    const s = String(raw || '');
+    const m = /"content"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(s);
+    if (m) {
+      return m[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+        .trim();
+    }
+    const trimmed = s.trim();
+    if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('```')) return '';
+    return trimmed;
+  }
+
   /** 多轮实时群聊：串行发言 + 自主引用回复 + 人类随时介入。 */
   async function runChatTurns(room, count = null) {
     const participants = Array.isArray(room.participants) && room.participants.length
@@ -887,6 +902,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         if (i % curParticipants.length === 0) room.chat.currentRound = (room.chat.currentRound || 0) + 1;
       }
       room.chat.speakingAgentId = p.agentId;
+      room.chat.streamingText = '';
       await emit(room);
 
       const isFirst = !room.chat.messages.some((m) => m.role === 'agent' && m.agentId === p.agentId);
@@ -898,12 +914,26 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         mentionedByHuman,
       });
       const startedAt = Date.now();
+      let liveRaw = '';
+      let lastStreamPush = 0;
       try {
         const result = await runner.run({
           model: p.model,
           prompt,
           timeoutSec: room.timeoutSec,
           signal: getSignal(room.id),
+          onEvent: (ev) => {
+            if (ev?.type !== 'text' || !ev.text) return;
+            liveRaw += ev.text;
+            const nowTs = Date.now();
+            if (nowTs - lastStreamPush < 140) return;
+            const preview = extractStreamingChatContent(liveRaw);
+            if (preview && preview !== room.chat.streamingText) {
+              room.chat.streamingText = preview;
+              lastStreamPush = nowTs;
+              try { broadcast(room); } catch {}
+            }
+          },
         });
         // 模型生成期间人类可能随时插话：先同步最新消息，避免覆盖人类发言或撞 ID
         const afterFresh = await store.loadRoom(room.id);
@@ -969,6 +999,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         });
       }
       room.chat.speakingAgentId = null;
+      room.chat.streamingText = '';
       await emit(room);
     }
     const endFresh = await store.loadRoom(room.id);
@@ -1569,6 +1600,24 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     });
   }
 
+  /** 深度碰撞第 1 轮结束后，用当前（或刚更换的）主持人重新汇总第 1 轮全部已有节点。 */
+  async function resummarizeRound1(roomId) {
+    return runExclusive(roomId, async () => {
+      const room = await store.loadRoom(roomId);
+      if (!room) throw httpError('讨论不存在', 404);
+      if (room.preset?.mode === 'chat') throw httpError('群聊模式不支持此操作', 400);
+      if (!['awaiting_prune', 'interrupted', 'error'].includes(room.status)) {
+        throw httpError('仅可在第 1 轮完成后的「观点挑选」阶段重新汇总', 409);
+      }
+      const successCount = Object.values(room.round1?.nodes || {}).filter((n) => n.status === 'done' && n.output).length;
+      if (!successCount) throw httpError('第 1 轮尚无有效观点，无法重新汇总', 409);
+      room.status = 'summarizing';
+      await emit(room);
+      startBackground(roomId, () => summarizeRound1(room));
+      return room;
+    });
+  }
+
   async function getRoom(roomId) {
     return store.loadRoom(roomId);
   }
@@ -1581,6 +1630,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     controlChat,
     updateRoster,
     appendRound1Model,
+    resummarizeRound1,
     stopRoom,
     pauseRoom,
     archiveRoom,

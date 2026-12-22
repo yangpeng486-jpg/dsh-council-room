@@ -129,17 +129,37 @@ export function buildNodePrompt({
   });
 }
 
-/** 群聊历史格式化：严格隐藏底层模型 ID 与模型名，不让参与者知道对方是 AI/模型。 */
-export function formatChatHistory(messages) {
-  if (!Array.isArray(messages) || !messages.length) return '（讨论刚刚开始，还没有人发言。）';
-  return messages.filter((m) => m.role !== 'system').map((m) => {
+/**
+ * 群聊历史格式化：
+ *  - 严格隐藏底层模型 ID 与模型名，不让参与者知道对方是 AI/模型；
+ *  - 滑动窗口防 O(N^2) Token 膨胀：消息数超过 windowSize（默认 10）时，
+ *    早期成员发言折叠为单行摘要，但始终完整保留全部人类群主引导 + 最近 windowSize 条完整原文。
+ */
+export function formatChatHistory(messages, { windowSize = 10 } = {}) {
+  const valid = Array.isArray(messages) ? messages.filter((m) => m.role !== 'system') : [];
+  if (!valid.length) return '（讨论刚刚开始，还没有人发言。）';
+  const formatFull = (m) => {
     const who = m.role === 'human'
       ? '【群主 / 引导者】'
       : `${m.chatAlias || m.label || '成员'}${m.badge ? `（${m.badge}）` : ''}`;
     const reply = m.replyTo ? ` ↪回复 ${m.replyTo}` : '';
     const stance = m.stance ? ` · ${m.stance}` : '';
     return `[${m.id}] ${who}${reply}${stance}：\n${String(m.content || '').trim()}`;
-  }).join('\n\n');
+  };
+  if (valid.length <= windowSize) {
+    return valid.map(formatFull).join('\n\n');
+  }
+  const splitIdx = valid.length - windowSize;
+  const older = valid.slice(0, splitIdx);
+  const recent = valid.slice(splitIdx);
+  const olderLines = older.map((m) => {
+    if (m.role === 'human') return formatFull(m);
+    const who = `${m.chatAlias || m.label || '成员'}${m.badge ? `（${m.badge}）` : ''}`;
+    const raw = String(m.content || '').replace(/\s+/g, ' ').trim();
+    const snippet = raw.length > 56 ? `${raw.slice(0, 56)}…` : raw;
+    return `- [${m.id}] ${who}（${m.stance || '观点'}）：${snippet}`;
+  });
+  return `【早期讨论要点折叠（共 ${older.length} 条；群主引导已完整保留）】\n${olderLines.join('\n')}\n\n【近期完整讨论（最近 ${recent.length} 条）】\n${recent.map(formatFull).join('\n\n')}`;
 }
 
 export function buildChatTurnPrompt(preset, { topic, messages, participant, isFirst, mentionedByHuman = false }) {

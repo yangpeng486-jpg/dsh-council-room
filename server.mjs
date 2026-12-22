@@ -95,8 +95,9 @@ export async function createApp(options = {}) {
   await store.init();
   await discoverModels({ ctx: options.ctx || null }).catch(() => {});
   const runner = options.runner || createDshRunner({
+    ctx: options.ctx || null,
     bin: process.env.DSH_BIN,
-    profile: process.env.DSH_COUNCIL_PROFILE || 'council',
+    profile: process.env.DSH_ROUNDTABLE_PROFILE || process.env.DSH_COUNCIL_PROFILE || '',
   });
   /** roomId -> Set<ServerResponse> */
   const subscribers = new Map();
@@ -318,6 +319,12 @@ export async function createApp(options = {}) {
       if (method === 'POST' && parts.length === 5 && parts[3] === 'round1' && parts[4] === 'append') {
         const body = await readBody(req);
         const room = await orchestrator.appendRound1Model(id, body);
+        json(res, 202, room);
+        return true;
+      }
+      // POST /api/rooms/:id/resummarize
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'resummarize') {
+        const room = await orchestrator.resummarizeRound1(id);
         json(res, 202, room);
         return true;
       }

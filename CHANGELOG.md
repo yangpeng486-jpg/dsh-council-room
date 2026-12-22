@@ -4,6 +4,18 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-22
+
+### Performance & Architecture
+- **DSH 插件模式接入 `ctx.llm` 进程内直调**：在 DSH Web 中运行时直接复用宿主 `ctx.get('llm')` 流式接口，彻底消除每次调用 2–5 秒的 `dsh` 子进程冷启动（独立 `npx` 运行或宿主未注册某 provider 时自动无感回退子进程）。
+- **群聊实时流式吐字**：AI 成员生成发言时通过 SSE 实时推送局部正文至气泡并附带动态光标，首字延迟显著降低，且流式中间帧仅广播不频繁写盘。
+- **Prompt Prefix Cache 友好重排**：将共享的 `<讨论议题>` 与 `<目前群聊记录>` 前移至固定前缀，将因人/因轮而异的 `{{personaBlock}}` 与本轮指令后置，大幅提升多角色与多轮讨论的 KV/Prefix 缓存命中率。
+- **群聊上下文滑动窗口折叠**：超过 10 条非系统消息时自动将早期 AI 发言折叠为单行摘要，同时完整保留全部人类群主引导与最近 10 条原文，抑制长聊 $O(N^2)$ Token 膨胀与跑偏。
+
+### Fixed & Improved
+- **新建议题自动清空草稿**：提交新议题后自动清空首页输入框与 `localStorage` 草稿。
+- **深度碰撞中途更换主持人并重新汇总**：在「观点挑选」阶段新增「主持模型」下拉与「↻ 重新汇总」按钮（`POST /api/rooms/:id/resummarize`）。
+
 ## [0.3.1] - 2026-12-22
 
 ### Improved
