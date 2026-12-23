@@ -282,3 +282,29 @@ test('v0.4 架构优化：ctx.llm 进程内流式直调 + 群聊滑动窗口 + P
   assert.ok(r2Prompt.indexOf('<剪枝后保留的种子') < r2Prompt.indexOf('专找隐性风险'), 'Round2 共享种子应位于动态人设之前');
   assert.ok(!r2Prompt.includes('<此前公开输出'), '并行模式下空的 <此前公开输出> 块应自动剔除');
 });
+
+test('v0.4.2 回归：群聊运行中随时秒暂停 + JSON 尾随逗号容错', async (t) => {
+  const { extractJson } = await import('../src/parse.mjs');
+  const trailingComma = `{\n  "replyTo": "m6",\n  "stance": "补充",\n  "content": "信息位置是弹药，外部出价才是枪。",\n}`;
+  const parsed = extractJson(trailingComma);
+  assert.equal(parsed?.replyTo, 'm6');
+  assert.equal(parsed?.stance, '补充');
+  assert.equal(parsed?.content, '信息位置是弹药，外部出价才是枪。');
+
+  const { store, orchestrator } = await tempHarness(t, { delayMs: 250 });
+  const created = await orchestrator.createRoom({
+    idea: '群聊运行中立即暂停回归测试',
+    presetId: 'group-chat',
+    chatRounds: 2,
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1'],
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  // 正在运行中立即暂停，绝不能报 409 锁冲突，也不应写入“发言失败”错误消息
+  const paused = await orchestrator.controlChat(created.id, { action: 'pause' });
+  assert.equal(paused.status, 'chat_paused');
+  assert.equal(paused.chat.paused, true);
+  await new Promise((r) => setTimeout(r, 80));
+  const latest = await store.loadRoom(created.id);
+  const sysErrs = (latest.chat?.messages || []).filter((m) => m.role === 'system' && String(m.content || '').includes('发言失败'));
+  assert.equal(sysErrs.length, 0, '主动暂停不应写入发言失败报错');
+});

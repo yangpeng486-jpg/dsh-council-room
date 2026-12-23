@@ -448,7 +448,10 @@ function renderConfigDrawer() {
   const isChat = d.mode === 'chat';
   const q = state.modelSearch.trim().toLowerCase();
   const filteredModels = q
-    ? state.models.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || (m.vendor || '').toLowerCase().includes(q))
+    ? state.models.filter((m) => m.name.toLowerCase().includes(q)
+      || m.id.toLowerCase().includes(q)
+      || (m.vendor || '').toLowerCase().includes(q)
+      || (m.provider || '').toLowerCase().includes(q))
     : state.models;
   const selectedSet = new Set(d.models);
   const modelOpts = state.models.map((m) => ({ value: m.id, label: m.name, sub: m.provider === 'agy-next' ? 'Google' : '' }));
@@ -502,15 +505,15 @@ function renderConfigDrawer() {
           </div>
           ${d.diversityMode === 'multi_model' ? `
             <input id="model-search" class="dark-input" type="text" value="${esc(state.modelSearch)}" placeholder="搜索 DSH 模型名称或厂商…" style="width:100%;margin-bottom:9px">
-            <div class="drawer-model-grid">
-              ${filteredModels.map((m) => {
+            <div class="drawer-model-grid" id="drawer-model-grid">
+              ${filteredModels.length ? filteredModels.map((m) => {
                 const on = selectedSet.has(m.id);
                 return `<button type="button" class="drawer-model-chip ${on ? 'is-selected' : ''}" data-action="toggle-model" data-id="${esc(m.id)}">
                   ${modelBadge(m, 'xs')}
                   <span class="chip-text"><strong>${esc(m.name)}</strong><small>${esc(m.vendor || m.provider)}</small></span>
                   <span class="chip-check">${on ? '✓' : '＋'}</span>
                 </button>`;
-              }).join('')}
+              }).join('') : '<p class="muted" style="grid-column:1/-1;margin:6px 0">未找到匹配的模型，试试换个关键词。</p>'}
             </div>
           ` : glassSelectHTML({ id: 'base-model', value: d.baseModel, options: modelOpts })}
         </div>
@@ -1189,7 +1192,7 @@ function renderChatTab(room) {
             </div>
           </div>`;
         }).join('')}
-        ${running && speaking ? `<div class="chat-msg">
+        ${running && speaking ? `<div class="chat-msg" id="chat-live-slot">
           ${modelBadge(speaking.model, 'sm')}
           ${chat.streamingText
             ? `<div class="chat-bubble is-streaming">
@@ -1201,7 +1204,7 @@ function renderChatTab(room) {
                 <div class="chat-content">${formatChatContentHtml(chat.streamingText, participants)}<span class="stream-cursor"></span></div>
               </div>`
             : `<div class="typing-bubble">
-                <span><strong>${esc(speaking.chatAlias || speaking.label)}</strong> 正在输入中</span>
+                <span><strong>${esc(speaking.chatAlias || speaking.label)}</strong> ${chat.thinkingChars > 0 ? `正在深度思考中（已思考 ${chat.thinkingChars} 字）` : '正在思考并组织语言'}</span>
                 <span class="typing-dots"><i></i><i></i><i></i></span>
               </div>`}
         </div>` : (!msgs.length ? `<div class="placeholder-block"><span class="spinner"></span>等待第一位成员发言…</div>` : '')}
@@ -1478,7 +1481,40 @@ function openRoom(id) {
     const es = new EventSource(`./api/rooms/${id}/events`);
     state.eventSource = es;
     es.addEventListener('room', (ev) => {
-      try { state.room = JSON.parse(ev.data); render(); } catch {}
+      try {
+        const nextRoom = JSON.parse(ev.data);
+        const prevRoom = state.room;
+        state.room = nextRoom;
+        // 仅在群聊流式 delta 更新且核心结构未变化时做局部 DOM 更新，绝不打断切 Tab / 下拉菜单 / 按钮点击！
+        const sameChatStructure = prevRoom
+          && nextRoom.preset?.mode === 'chat'
+          && prevRoom.status === nextRoom.status
+          && prevRoom.title === nextRoom.title
+          && (prevRoom.chat?.messages?.length || 0) === (nextRoom.chat?.messages?.length || 0)
+          && prevRoom.chat?.speakingAgentId === nextRoom.chat?.speakingAgentId
+          && (prevRoom.participants?.length || 0) === (nextRoom.participants?.length || 0);
+        if (sameChatStructure) {
+          const activeTab = state.roomTab || defaultTabForRoom(nextRoom);
+          if (activeTab === 'chat') {
+            const slot = document.getElementById('chat-live-slot');
+            if (slot) {
+              const parts = nextRoom.participants || [];
+              const sp = parts.find((p) => p.agentId === nextRoom.chat?.speakingAgentId);
+              if (sp) {
+                const c = nextRoom.chat || {};
+                slot.innerHTML = `${modelBadge(sp.model, 'sm')}${c.streamingText
+                  ? `<div class="chat-bubble is-streaming"><div class="chat-meta"><strong>${esc(sp.chatAlias || sp.label)}</strong>${sp.badge ? `<span class="tag accent">${esc(sp.badge)}</span>` : ''}<span class="hint">正在发言…</span></div><div class="chat-content">${formatChatContentHtml(c.streamingText, parts)}<span class="stream-cursor"></span></div></div>`
+                  : `<div class="typing-bubble"><span><strong>${esc(sp.chatAlias || sp.label)}</strong> ${c.thinkingChars > 0 ? `正在深度思考中（已思考 ${c.thinkingChars} 字）` : '正在思考并组织语言'}</span><span class="typing-dots"><i></i><i></i><i></i></span></div>`}`;
+                return;
+              }
+            }
+          } else {
+            return;
+          }
+        }
+        if (state.openDropdown) return;
+        render();
+      } catch {}
     });
     es.onerror = () => { state.connLost = true; };
   }).catch((e) => toast(e.message));
@@ -1565,6 +1601,43 @@ window.addEventListener('keydown', (ev) => {
   else if (ev.key === 'ArrowLeft' && state.galleryIndex > 0) focusGallery(state.galleryIndex - 1);
 });
 
+function updateModelSearchGrid() {
+  const grid = document.getElementById('drawer-model-grid');
+  if (!grid) { renderDrawerOnly(); return; }
+  const q = state.modelSearch.trim().toLowerCase();
+  const filtered = q
+    ? state.models.filter((m) => m.name.toLowerCase().includes(q)
+      || m.id.toLowerCase().includes(q)
+      || (m.vendor || '').toLowerCase().includes(q)
+      || (m.provider || '').toLowerCase().includes(q))
+    : state.models;
+  const selectedSet = new Set(state.draft.models);
+  grid.innerHTML = filtered.length ? filtered.map((m) => {
+    const on = selectedSet.has(m.id);
+    return `<button type="button" class="drawer-model-chip ${on ? 'is-selected' : ''}" data-action="toggle-model" data-id="${esc(m.id)}">
+      ${modelBadge(m, 'xs')}
+      <span class="chip-text"><strong>${esc(m.name)}</strong><small>${esc(m.vendor || m.provider)}</small></span>
+      <span class="chip-check">${on ? '✓' : '＋'}</span>
+    </button>`;
+  }).join('') : '<p class="muted" style="grid-column:1/-1;margin:6px 0">未找到匹配的模型，试试换个关键词。</p>';
+}
+
+/** 仅刷新配置抽屉内部，避免重绘背后 100vh 磨砂画廊导致卡顿。 */
+function renderDrawerOnly() {
+  const existing = document.querySelector('.drawer-backdrop');
+  if (!existing || !state.configOpen) { render(); return; }
+  const drawer = existing.querySelector('.drawer');
+  const scrollPos = drawer ? drawer.scrollTop : 0;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = renderConfigDrawer();
+  const next = tmp.firstElementChild;
+  if (next) {
+    existing.replaceWith(next);
+    const nextDrawer = next.querySelector('.drawer');
+    if (nextDrawer) nextDrawer.scrollTop = scrollPos;
+  }
+}
+
 document.addEventListener('input', (ev) => {
   const t = ev.target;
   if (t.id === 'idea') { state.draft.idea = t.value; localStorage.setItem(LS_IDEA, t.value); }
@@ -1577,9 +1650,8 @@ document.addEventListener('input', (ev) => {
   else if (t.id === 'chat-first-prompt') state.draft.chatFirstPrompt = t.value;
   else if (t.id === 'chat-reply-prompt') state.draft.chatReplyPrompt = t.value;
   else if (t.id === 'model-search') {
-    state.modelSearch = t.value; render();
-    const el = document.getElementById('model-search');
-    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    state.modelSearch = t.value;
+    updateModelSearchGrid();
   } else if (t.id === 'constraints' && state.room) roomDraft(state.room).constraints = t.value;
   else if (t.id === 'final-decision' && state.room) roomDraft(state.room).finalDecision = t.value;
   else if (t.id === 'final-note' && state.room) roomDraft(state.room).finalNote = t.value;
@@ -1848,14 +1920,14 @@ document.addEventListener('click', async (ev) => {
     } catch (e) { toast(e.message); }
     state.syncingModels = false; render(); return;
   }
-  if (act === 'set-diversity') { state.draft.diversityMode = el.dataset.val; syncParticipantsFromDraft(); render(); return; }
+  if (act === 'set-diversity') { state.draft.diversityMode = el.dataset.val; syncParticipantsFromDraft(); renderDrawerOnly(); return; }
   if (act === 'toggle-model') {
     const id = el.dataset.id;
     const set = new Set(state.draft.models);
     if (set.has(id)) { if (set.size > 2) set.delete(id); else toast('至少保留 2 个模型'); }
     else set.add(id);
     state.draft.models = state.models.map((m) => m.id).filter((x) => set.has(x));
-    syncParticipantsFromDraft(); render(); return;
+    syncParticipantsFromDraft(); renderDrawerOnly(); return;
   }
   if (act === 'add-agent') {
     const i = state.draft.participants.length + 1;

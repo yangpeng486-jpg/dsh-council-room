@@ -266,6 +266,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   const emitChains = new Map();
   /** roomId -> AbortController，用于实时终止正在进行的模型调用。 */
   const controllers = new Map();
+  /** roomId -> Set：标记群聊被用户主动暂停，abort 当前发言时不记为失败 */
+  const pausedRooms = new Set();
 
   function getSignal(roomId) {
     let ctrl = controllers.get(roomId);
@@ -873,6 +875,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       ? room.participants
       : room.models.map((m) => ({ agentId: m, model: m, label: modelName(m), badge: '', persona: '' }));
     room.chat = room.chat || newChat(room.chatRounds || 2);
+    pausedRooms.delete(room.id);
     room.chat.status = 'running';
     room.chat.paused = false;
     room.chat.startedAt = room.chat.startedAt || Date.now();
@@ -884,11 +887,14 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       // 检查是否被人类暂停或结束
       const fresh = await store.loadRoom(room.id);
       syncExternalChatMessages(room, fresh);
-      if (fresh?.chat?.paused || ['ended', 'done', 'awaiting_decision', 'reviewing'].includes(fresh?.status)) {
+      if (pausedRooms.has(room.id) || fresh?.chat?.paused || ['ended', 'done', 'awaiting_decision', 'reviewing'].includes(fresh?.status)) {
         room.chat.paused = true;
         room.chat.speakingAgentId = null;
+        room.chat.streamingText = '';
+        room.chat.streamingPhase = '';
+        room.chat.thinkingChars = 0;
         room.chat.status = 'paused';
-        room.status = 'chat_paused';
+        if (!['ended', 'done', 'awaiting_decision', 'reviewing'].includes(room.status)) room.status = 'chat_paused';
         await emit(room);
         return;
       }
@@ -910,6 +916,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       }
       room.chat.speakingAgentId = p.agentId;
       room.chat.streamingText = '';
+      room.chat.streamingPhase = 'thinking';
+      room.chat.thinkingChars = 0;
       await emit(room);
 
       const isFirst = !room.chat.messages.some((m) => m.role === 'agent' && m.agentId === p.agentId);
@@ -922,6 +930,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       });
       const startedAt = Date.now();
       let liveRaw = '';
+      let liveThinkingChars = 0;
       let lastStreamPush = 0;
       try {
         const result = await runner.run({
@@ -930,12 +939,23 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
           timeoutSec: room.timeoutSec,
           signal: getSignal(room.id),
           onEvent: (ev) => {
-            if (ev?.type !== 'text' || !ev.text) return;
-            liveRaw += ev.text;
+            if (!ev || !ev.text) return;
             const nowTs = Date.now();
-            if (nowTs - lastStreamPush < 140) return;
+            if (ev.type === 'thinking') {
+              liveThinkingChars += ev.text.length;
+              if (nowTs - lastStreamPush < 260) return;
+              room.chat.streamingPhase = 'thinking';
+              room.chat.thinkingChars = liveThinkingChars;
+              lastStreamPush = nowTs;
+              try { broadcast(room); } catch {}
+              return;
+            }
+            if (ev.type !== 'text') return;
+            liveRaw += ev.text;
+            if (nowTs - lastStreamPush < 180) return;
             const preview = extractStreamingChatContent(liveRaw);
             if (preview && preview !== room.chat.streamingText) {
+              room.chat.streamingPhase = 'writing';
               room.chat.streamingText = preview;
               lastStreamPush = nowTs;
               try { broadcast(room); } catch {}
@@ -947,11 +967,16 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         syncExternalChatMessages(room, afterFresh);
         if (afterFresh?.chat?.paused) room.chat.paused = true;
         const durationMs = result.durationMs ?? (Date.now() - startedAt);
-        const parsed = extractJson(String(result.text || ''));
-        const content = String(parsed?.content || result.text || '').trim();
+        const rawText = String(result.text || '');
+        const parsed = extractJson(rawText);
+        const fallbackContent = !parsed ? extractStreamingChatContent(rawText) : '';
+        const fallbackReplyTo = !parsed ? (/"replyTo"\s*:\s*"([^"]+)"/.exec(rawText)?.[1] || null) : null;
+        const fallbackStance = !parsed ? (/"stance"\s*:\s*"([^"]+)"/.exec(rawText)?.[1] || '') : '';
+        const content = String(parsed?.content || fallbackContent || rawText).trim();
         const validIds = new Set(room.chat.messages.map((m) => m.id));
-        const replyTo = parsed?.replyTo && validIds.has(String(parsed.replyTo)) ? String(parsed.replyTo) : null;
-        const stance = String(parsed?.stance || (isFirst ? '观点' : '回应')).trim().slice(0, 12);
+        const rawReplyTo = parsed?.replyTo ?? fallbackReplyTo;
+        const replyTo = rawReplyTo && validIds.has(String(rawReplyTo)) ? String(rawReplyTo) : null;
+        const stance = String(parsed?.stance || fallbackStance || (isFirst ? '观点' : '回应')).trim().slice(0, 12);
         const msg = {
           id: nextChatMsgId(room.chat.messages),
           role: 'agent',
@@ -983,6 +1008,20 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       } catch (error) {
         const afterFresh = await store.loadRoom(room.id);
         syncExternalChatMessages(room, afterFresh);
+        // 若是用户主动点击暂停或终止导致的取消，静默停下，不写入“发言失败”错误消息
+        if (pausedRooms.has(room.id) || afterFresh?.chat?.paused || ['ended', 'done'].includes(afterFresh?.status)) {
+          room.chat.speakingAgentId = null;
+          room.chat.streamingText = '';
+          room.chat.streamingPhase = '';
+          room.chat.thinkingChars = 0;
+          if (!['ended', 'done'].includes(afterFresh?.status)) {
+            room.chat.paused = true;
+            room.chat.status = 'paused';
+            room.status = 'chat_paused';
+          }
+          await emit(room);
+          return;
+        }
         const durationMs = Date.now() - startedAt;
         room.chat.messages.push({
           id: nextChatMsgId(room.chat.messages),
@@ -1007,6 +1046,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       }
       room.chat.speakingAgentId = null;
       room.chat.streamingText = '';
+      room.chat.streamingPhase = '';
+      room.chat.thinkingChars = 0;
       await emit(room);
     }
     const endFresh = await store.loadRoom(room.id);
@@ -1072,20 +1113,33 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   }
 
   async function controlChat(roomId, payload = {}) {
+    const action = String(payload.action || '');
+    // 暂停操作绝不能被正在运行的群聊锁阻塞：立即标记暂停并中止当前发言
+    if (action === 'pause') {
+      pausedRooms.add(roomId);
+      const ctrl = controllers.get(roomId);
+      if (ctrl) { try { ctrl.abort(); } catch {} controllers.delete(roomId); }
+      const room = await store.loadRoom(roomId);
+      if (!room) throw httpError('讨论不存在', 404);
+      if (room.preset?.mode !== 'chat') throw httpError('仅群聊模式支持此操作', 400);
+      room.chat = room.chat || newChat(room.chatRounds || 2);
+      room.chat.paused = true;
+      room.chat.speakingAgentId = null;
+      room.chat.streamingText = '';
+      room.chat.streamingPhase = '';
+      room.chat.thinkingChars = 0;
+      room.chat.status = 'paused';
+      if (room.status === 'chat_running') room.status = 'chat_paused';
+      await emit(room);
+      return room;
+    }
     return runExclusive(roomId, async () => {
       const room = await store.loadRoom(roomId);
       if (!room) throw httpError('讨论不存在', 404);
       if (room.preset?.mode !== 'chat') throw httpError('仅群聊模式支持此操作', 400);
-      const action = String(payload.action || '');
       room.chat = room.chat || newChat(room.chatRounds || 2);
-      if (action === 'pause') {
-        room.chat.paused = true;
-        room.chat.status = 'paused';
-        if (room.status === 'chat_running') room.status = 'chat_paused';
-        await emit(room);
-        return room;
-      }
       if (action === 'step') {
+        pausedRooms.delete(roomId);
         const count = Math.max(1, Math.min(8, Number(payload.count) || (room.participants?.length || room.models.length)));
         room.chat.paused = false;
         room.chat.status = 'running';
@@ -1095,7 +1149,12 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         return room;
       }
       if (action === 'finish') {
+        pausedRooms.add(roomId);
+        const ctrl = controllers.get(roomId);
+        if (ctrl) { try { ctrl.abort(); } catch {} controllers.delete(roomId); }
         room.chat.paused = true;
+        room.chat.speakingAgentId = null;
+        room.chat.streamingText = '';
         room.chat.status = 'complete';
         room.chat.endedAt = Date.now();
         room.review = room.review || newReview();
@@ -1318,7 +1377,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
         } catch {}
       });
     }
-    startBackground(room.id, () => runExclusive(room.id, () => startRoom(room)));
+    startBackground(room.id, () => startRoom(room));
     return room;
   }
 

@@ -4,6 +4,15 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-23
+
+### Fixed
+- **群聊运行中可随时秒暂停**：解除 `startRoom` 长期占用 `actionLocks` 导致的暂停 `409` 锁冲突，点击「暂停」立即中止当前发言并切入 `chat_paused`，不再产生「发言失败」错误提示。
+- **运行中流畅切换「参与角色」Tab 与操作下拉框**：SSE 流式增量改为仅局部更新 `#chat-live-slot`，不再每 180ms 销毁重建整页 DOM，切 Tab、拉人/踢人、换模型不再被打断。
+- **深度思考阶段实时反馈**：`runChatTurns` 监听 `reasoning-delta` 并在气泡实时显示「正在深度思考中（已思考 N 字）」，消除推理模型思考期的“假卡死”观感。
+- **修复首页配置抽屉卡顿与模型搜索**：`#model-search` 改为局部更新 `#drawer-model-grid`（支持按名称/ID/厂商/provider 搜索，不丢焦点），抽屉内点选模型改为局部刷新抽屉，不再重绘背后 100vh 磨砂画廊。
+- **修复模型输出带尾随逗号的 JSON 裸露 Bug**：`extractJson` 自动兼容尾随逗号（如 GLM-5.4 偶发在末尾多写 `,`），且 `runChatTurns` 增加正则兜底抽取 `content` / `replyTo` / `stance`。
+
 ## [0.4.1] - 2026-12-22
 
 ### Improved

@@ -27,7 +27,14 @@ function uniqueStrings(values) {
   return out;
 }
 
-/** 从自由文本中找第一个可解析的 JSON 对象（容忍 ```json 围栏与前后说明）。 */
+function tryParseJsonLenient(raw) {
+  try { return JSON.parse(raw); } catch {}
+  // 容忍尾随逗号（如 GLM / 部分国模偶尔在最后一个字段后多写逗号）
+  try { return JSON.parse(raw.replace(/,\s*([}\]])/g, '$1')); } catch {}
+  return null;
+}
+
+/** 从自由文本中找第一个可解析的 JSON 对象（容忍 ```json 围栏、尾随逗号与前后说明）。 */
 export function extractJson(input) {
   if (input == null) return null;
   if (typeof input === 'object') return input;
@@ -36,9 +43,8 @@ export function extractJson(input) {
   // 去掉最外层代码围栏
   const fence = text.match(/^```(?:json|JSON)?\s*\n?([\s\S]*?)\n?```\s*$/);
   if (fence) text = fence[1].trim();
-  try {
-    return JSON.parse(text);
-  } catch {}
+  const direct = tryParseJsonLenient(text);
+  if (direct && typeof direct === 'object') return direct;
   // 局部扫描：从每个 { 开始做括号匹配，跳过 {} 之外的文字
   const starts = [];
   for (let i = 0; i < text.length; i++) if (text[i] === '{') starts.push(i);
