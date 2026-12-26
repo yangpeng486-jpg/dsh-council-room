@@ -268,6 +268,16 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   const controllers = new Map();
   /** roomId -> Set：标记群聊被用户主动暂停，abort 当前发言时不记为失败 */
   const pausedRooms = new Set();
+  /** roomId -> Timeout：深度碰撞第 1 轮汇总后的倒计时自动推进定时器 */
+  const autoAdvanceTimers = new Map();
+
+  function clearAutoAdvance(roomId) {
+    const t = autoAdvanceTimers.get(roomId);
+    if (t) {
+      clearTimeout(t);
+      autoAdvanceTimers.delete(roomId);
+    }
+  }
 
   function getSignal(roomId) {
     let ctrl = controllers.get(roomId);
@@ -602,26 +612,105 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     }
     summary.cards = cards;
     summary.status = 'complete';
+    // 同步第 1 轮运行期间用户可能中途修改的推进模式或暂停标记
+    const latestMeta = await store.loadRoom(room.id);
+    if (latestMeta) {
+      if (typeof latestMeta.paused === 'boolean') room.paused = latestMeta.paused;
+      if (['manual', 'countdown', 'auto'].includes(latestMeta.pruneGateMode)) room.pruneGateMode = latestMeta.pruneGateMode;
+      if (latestMeta.pruneCountdownSec) room.pruneCountdownSec = latestMeta.pruneCountdownSec;
+      if (latestMeta.hostModel) room.hostModel = latestMeta.hostModel;
+      if (latestMeta.arbiterModel) room.arbiterModel = latestMeta.arbiterModel;
+      if (Array.isArray(latestMeta.crossModels) && latestMeta.crossModels.length) room.crossModels = latestMeta.crossModels;
+    }
     await emit(room);
 
-    if (preset.round1.pauseAfter) {
+    const gateMode = room.paused
+      ? 'manual'
+      : (['manual', 'countdown', 'auto'].includes(room.pruneGateMode)
+        ? room.pruneGateMode
+        : (preset.round1?.pauseAfter === false ? 'auto' : 'manual'));
+
+    if (gateMode === 'auto') {
+      await autoAdvanceAfterRound1(room);
+      return;
+    }
+
+    if (gateMode === 'countdown') {
+      const delaySec = Math.max(1, Math.min(120, Math.round(Number(room.pruneCountdownSec) || 15)));
       room.status = 'awaiting_prune';
+      room.autoAdvanceAt = Date.now() + delaySec * 1000;
+      room.autoAdvancePaused = false;
+      await emit(room);
+      scheduleAutoAdvance(room.id, delaySec);
+      return;
+    }
+
+    room.status = 'awaiting_prune';
+    room.autoAdvanceAt = null;
+    await emit(room);
+  }
+
+  /** 免确认或倒计时到期后，自动保留可行观点并按 mutationMode 推进到下一阶段。 */
+  async function autoAdvanceAfterRound1(room) {
+    clearAutoAdvance(room.id);
+    room.autoAdvanceAt = null;
+    room.autoAdvancePaused = false;
+    const cards = room.round1?.summary?.cards || [];
+    const preset = room.preset || {};
+    const mode = room.mutationMode || 'mutate';
+
+    if (mode === 'skip' || !preset.round2?.enabled) {
+      for (const card of cards) card.status = 'keep';
+      room.mutationMode = 'skip';
+      room.status = 'ended';
+      room.endedAt = Date.now();
       await emit(room);
       return;
     }
 
-    // 规则明确不设人工暂停：自动保留全部观点并进入交叉变异（若启用）。
-    for (const card of cards) card.status = 'keep';
-    await emit(room);
-    if (preset.round2?.enabled) {
-      room.status = 'assigning';
+    if (mode === 'parallel') {
+      for (const card of cards) card.status = 'keep';
       await emit(room);
-      await runMutation(room);
-    } else {
-      room.status = 'ended';
-      room.endedAt = Date.now();
-      await emit(room);
+      await runParallelPresent(room);
+      return;
     }
+
+    const pool = sortModels(Array.isArray(room.crossModels) && room.crossModels.length ? room.crossModels : room.models);
+    const feasible = cards.filter((c) => !c.sources?.length || pool.some((m) => !c.sources.includes(m)));
+    if (!feasible.length) {
+      for (const card of cards) card.status = 'keep';
+      addWarning(room, '自动推进：所有观点均已被全部候选模型提及，已自动转为并列对照模式。');
+      await emit(room);
+      await runParallelPresent(room);
+      return;
+    }
+    const feasibleIds = new Set(feasible.map((c) => c.id));
+    let skipped = 0;
+    for (const card of cards) {
+      if (feasibleIds.has(card.id)) card.status = 'keep';
+      else { card.status = 'drop'; skipped += 1; }
+    }
+    if (skipped > 0) {
+      addWarning(room, `自动推进：已跳过 ${skipped} 条全员提及的共识观点，保留其余 ${feasible.length} 条进入跨视角重构。`);
+    }
+    room.status = 'assigning';
+    await emit(room);
+    await runMutation(room);
+  }
+
+  function scheduleAutoAdvance(roomId, delaySec) {
+    clearAutoAdvance(roomId);
+    const ms = Math.max(1000, Math.round(delaySec * 1000));
+    const timer = setTimeout(() => {
+      autoAdvanceTimers.delete(roomId);
+      startBackground(roomId, async () => {
+        const latest = await store.loadRoom(roomId);
+        if (!latest || latest.status !== 'awaiting_prune' || latest.autoAdvancePaused || !latest.autoAdvanceAt) return;
+        await autoAdvanceAfterRound1(latest);
+      });
+    }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+    autoAdvanceTimers.set(roomId, timer);
   }
 
   async function runMutation(room) {
@@ -1269,6 +1358,12 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
 
     const diversityMode = input.diversityMode === 'same_model_agents' ? 'same_model_agents' : (preset.diversityMode || 'multi_model');
     const mutationMode = ['mutate', 'parallel', 'skip'].includes(input.mutationMode) ? input.mutationMode : (preset.mutationMode || 'mutate');
+    const pruneGateMode = ['manual', 'countdown', 'auto'].includes(input.pruneGateMode)
+      ? input.pruneGateMode
+      : (['manual', 'countdown', 'auto'].includes(preset.pruneGateMode)
+        ? preset.pruneGateMode
+        : (preset.round1?.pauseAfter === false ? 'auto' : 'manual'));
+    const pruneCountdownSec = Math.max(1, Math.min(120, Math.round(Number(input.pruneCountdownSec) || Number(preset.pruneCountdownSec) || 15)));
     const dualBlindHost = typeof input.dualBlindHost === 'boolean' ? input.dualBlindHost : Boolean(preset.dualBlindHost);
     const chatRounds = Math.max(1, Math.min(8, Math.round(Number(input.chatRounds) || preset.chatRounds || 2)));
 
@@ -1316,6 +1411,10 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       diversityMode,
       dualBlindHost,
       mutationMode,
+      pruneGateMode,
+      pruneCountdownSec,
+      autoAdvanceAt: null,
+      autoAdvancePaused: false,
       chatRounds,
       participants,
       models,
@@ -1392,6 +1491,9 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       if (room.status !== 'awaiting_prune') {
         throw httpError(`当前状态（${room.status}）不能提交剪枝`, 409);
       }
+      clearAutoAdvance(roomId);
+      room.autoAdvanceAt = null;
+      room.autoAdvancePaused = false;
       const cards = room.round1?.summary?.cards || [];
       if (!cards.length) throw httpError('没有可剪枝的观点', 400);
       const decisions = payload.decisions && typeof payload.decisions === 'object' ? payload.decisions : {};
@@ -1466,6 +1568,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   }
 
   async function stopRoom(roomId) {
+    clearAutoAdvance(roomId);
     const ctrl = controllers.get(roomId);
     if (ctrl) { try { ctrl.abort(); } catch {} controllers.delete(roomId); }
     const room = await store.loadRoom(roomId);
@@ -1474,6 +1577,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     room.status = 'ended';
     room.endedAt = Date.now();
     room.paused = false;
+    room.autoAdvanceAt = null;
     if (room.chat) {
       room.chat.paused = true;
       room.chat.speakingAgentId = null;
@@ -1506,15 +1610,89 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
   }
 
   async function pauseRoom(roomId) {
+    clearAutoAdvance(roomId);
     const room = await store.loadRoom(roomId);
     if (!room) throw httpError('讨论不存在', 404);
     if (room.preset?.mode === 'chat') {
       return controlChat(roomId, { action: 'pause' });
     }
     room.paused = true;
+    room.autoAdvanceAt = null;
+    room.autoAdvancePaused = true;
     addWarning(room, '已请求暂停：当前节点完成后将停在下一审阅点，或可直接终止。');
     await emit(room);
     return room;
+  }
+
+  /** 控制深度碰撞第 1 轮后的自动推进：取消倒计时、立即推进，或在运行中动态切换推进策略。 */
+  async function controlAutoAdvance(roomId, payload = {}) {
+    const action = String(payload.action || '');
+    const room = await store.loadRoom(roomId);
+    if (!room) throw httpError('讨论不存在', 404);
+    if (room.preset?.mode === 'chat') throw httpError('仅深度碰撞模式支持此操作', 400);
+
+    if (action === 'cancel') {
+      clearAutoAdvance(roomId);
+      room.autoAdvanceAt = null;
+      room.autoAdvancePaused = true;
+      await emit(room);
+      return room;
+    }
+
+    if (action === 'now') {
+      if (room.status !== 'awaiting_prune') {
+        throw httpError(`当前状态（${room.status}）不能立即推进`, 409);
+      }
+      clearAutoAdvance(roomId);
+      room.autoAdvanceAt = null;
+      room.autoAdvancePaused = false;
+      room.status = 'assigning';
+      await emit(room);
+      startBackground(roomId, () => autoAdvanceAfterRound1(room));
+      return room;
+    }
+
+    if (action === 'update') {
+      const mode = ['manual', 'countdown', 'auto'].includes(payload.pruneGateMode)
+        ? payload.pruneGateMode
+        : (room.pruneGateMode || 'manual');
+      const sec = payload.pruneCountdownSec != null
+        ? Math.max(1, Math.min(120, Math.round(Number(payload.pruneCountdownSec) || 15)))
+        : (room.pruneCountdownSec || 15);
+      room.pruneGateMode = mode;
+      room.pruneCountdownSec = sec;
+      room.paused = false;
+
+      if (room.status === 'awaiting_prune') {
+        if (mode === 'manual') {
+          clearAutoAdvance(roomId);
+          room.autoAdvanceAt = null;
+          room.autoAdvancePaused = true;
+          await emit(room);
+          return room;
+        }
+        if (mode === 'countdown') {
+          room.autoAdvanceAt = Date.now() + sec * 1000;
+          room.autoAdvancePaused = false;
+          await emit(room);
+          scheduleAutoAdvance(roomId, sec);
+          return room;
+        }
+        if (mode === 'auto') {
+          clearAutoAdvance(roomId);
+          room.autoAdvanceAt = null;
+          room.autoAdvancePaused = false;
+          room.status = 'assigning';
+          await emit(room);
+          startBackground(roomId, () => autoAdvanceAfterRound1(room));
+          return room;
+        }
+      }
+      await emit(room);
+      return room;
+    }
+
+    throw httpError('不支持的推进控制动作', 400);
   }
 
   async function archiveRoom(roomId, archived = true) {
@@ -1647,6 +1825,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       if (!['awaiting_prune', 'interrupted', 'error'].includes(room.status)) {
         throw httpError('仅可在第 1 轮完成后的「观点挑选」阶段追加模型补答', 409);
       }
+      clearAutoAdvance(roomId);
+      room.autoAdvanceAt = null;
       const model = String(payload.model || '').trim();
       if (!isAvailableModel(model)) throw httpError(`模型不可用：${model}`, 400);
 
@@ -1712,6 +1892,8 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
       if (!['awaiting_prune', 'interrupted', 'error'].includes(room.status)) {
         throw httpError('仅可在第 1 轮完成后的「观点挑选」阶段重新汇总', 409);
       }
+      clearAutoAdvance(roomId);
+      room.autoAdvanceAt = null;
       const successCount = Object.values(room.round1?.nodes || {}).filter((n) => n.status === 'done' && n.output).length;
       if (!successCount) throw httpError('第 1 轮尚无有效观点，无法重新汇总', 409);
       room.status = 'summarizing';
@@ -1736,6 +1918,7 @@ export function createOrchestrator({ runner, store, broadcast = () => {} }) {
     resummarizeRound1,
     stopRoom,
     pauseRoom,
+    controlAutoAdvance,
     archiveRoom,
     getRoom,
     buildMarkdown: null, // 由 export.mjs 提供；server 组合

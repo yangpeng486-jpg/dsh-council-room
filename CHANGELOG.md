@@ -4,6 +4,13 @@ All notable changes to `dsh-council-room` will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.3] - 2026-12-26
+
+### Added
+- **深度碰撞阶段推进策略（三档可配）**：支持在首页配置抽屉与自定义预设中配置第 1 轮汇总后的推进方式——「手动确认（`manual`）」「倒计时自动推进（`countdown`，默认 15 秒，可调 3–120 秒）」「免确认直通（`auto`，第 1 轮汇总后自动保留可行观点并无缝跑完第 2 轮与独立裁决）」。
+- **房间内实时切换与倒计时控制**：深度碰撞运行中可在顶栏随时切换推进方式；倒计时期间提供实时剩余秒数横幅与「⏸ 暂停倒计时」「⚡ 立即推进」按钮，且用户点击卡片或输入批注时自动暂停倒计时，绝不打断人工挑选。
+- **自动推进防阻塞兜底**：自动推进遇到“全员均已提及的共识卡片”时自动跳过或降级为并列对照模式，确保无人值守跑完全程不报错。
+
 ## [0.4.2] - 2026-12-23
 
 ### Fixed

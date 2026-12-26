@@ -354,6 +354,13 @@ export async function createApp(options = {}) {
         json(res, 202, room);
         return true;
       }
+      // POST /api/rooms/:id/auto-advance
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'auto-advance') {
+        const body = await readBody(req);
+        const room = await orchestrator.controlAutoAdvance(id, body);
+        json(res, 200, room);
+        return true;
+      }
       // POST /api/rooms/:id/decision
       if (method === 'POST' && parts.length === 4 && parts[3] === 'decision') {
         const body = await readBody(req);

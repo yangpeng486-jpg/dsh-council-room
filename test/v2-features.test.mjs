@@ -308,3 +308,53 @@ test('v0.4.2 回归：群聊运行中随时秒暂停 + JSON 尾随逗号容错',
   const sysErrs = (latest.chat?.messages || []).filter((m) => m.role === 'system' && String(m.content || '').includes('发言失败'));
   assert.equal(sysErrs.length, 0, '主动暂停不应写入发言失败报错');
 });
+
+test('v0.4.3 深度碰撞推进策略：免确认直通 / 倒计时自动推进 / 取消倒计时与运行中切换', async (t) => {
+  // 1. 免确认直通 (auto)：第 1 轮汇总完直接跑完第 2 轮并停在 awaiting_decision
+  const { store, orchestrator } = await tempHarness(t, { delayMs: 5 });
+  const autoRoom = await orchestrator.createRoom({
+    idea: '免确认直通自动跑完两轮测试',
+    presetId: 'scheme-b',
+    dualBlindHost: false,
+    pruneGateMode: 'auto',
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1', 'glm-5.4'],
+  });
+  const doneAuto = await waitForStatus(store, autoRoom.id, 'awaiting_decision', 5000);
+  assert.equal(doneAuto.status, 'awaiting_decision', 'auto 模式应免确认自动推进到最终审阅包');
+  assert.equal(doneAuto.round2.status, 'complete');
+
+  // 2. 倒计时自动推进 (countdown)：先停在 awaiting_prune 并带 autoAdvanceAt，1s 后自动进入第 2 轮
+  const cdRoom = await orchestrator.createRoom({
+    idea: '倒计时自动推进测试',
+    presetId: 'scheme-b',
+    dualBlindHost: false,
+    pruneGateMode: 'countdown',
+    pruneCountdownSec: 1,
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1', 'glm-5.4'],
+  });
+  const atPrune = await waitForStatus(store, cdRoom.id, 'awaiting_prune', 5000);
+  assert.ok(atPrune.autoAdvanceAt > Date.now() - 500, '倒计时模式应设置 autoAdvanceAt');
+  const doneCd = await waitForStatus(store, cdRoom.id, 'awaiting_decision', 5000);
+  assert.equal(doneCd.status, 'awaiting_decision', '倒计时到期后应自动推进到最终审阅包');
+
+  // 3. 倒计时取消 (cancel) + 立即推进 (now)
+  const cancelRoom = await orchestrator.createRoom({
+    idea: '倒计时取消与立即推进测试',
+    presetId: 'scheme-b',
+    dualBlindHost: false,
+    pruneGateMode: 'countdown',
+    pruneCountdownSec: 5,
+    models: ['deepseek-v4.1-flash', 'kimi-k3-1', 'glm-5.4'],
+  });
+  const waiting = await waitForStatus(store, cancelRoom.id, 'awaiting_prune', 5000);
+  assert.ok(waiting.autoAdvanceAt, '进入审阅点 1 时应启动倒计时');
+  const canceled = await orchestrator.controlAutoAdvance(cancelRoom.id, { action: 'cancel' });
+  assert.equal(canceled.autoAdvanceAt, null);
+  assert.equal(canceled.autoAdvancePaused, true);
+  assert.equal(canceled.status, 'awaiting_prune');
+
+  // 立即推进
+  await orchestrator.controlAutoAdvance(cancelRoom.id, { action: 'now' });
+  const doneNow = await waitForStatus(store, cancelRoom.id, 'awaiting_decision', 5000);
+  assert.equal(doneNow.status, 'awaiting_decision', '点击立即推进应直接完成第 2 轮并生成审阅包');
+});

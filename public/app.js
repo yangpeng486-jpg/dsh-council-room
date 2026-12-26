@@ -88,6 +88,8 @@ const state = {
     arbiterModel: 'hy4std',
     dualBlindHost: true,
     mutationMode: 'mutate',
+    pruneGateMode: 'manual',
+    pruneCountdownSec: 15,
     chatRounds: 2,
     timeoutSec: 300,
     round1Prompt: '',
@@ -312,6 +314,10 @@ function applyPreset(preset) {
   state.draft.arbiterModel = preset.arbiterModel || state.draft.hostModel;
   state.draft.dualBlindHost = preset.mode === 'chat' ? false : Boolean(preset.dualBlindHost ?? true);
   state.draft.mutationMode = preset.mutationMode || 'mutate';
+  state.draft.pruneGateMode = ['manual', 'countdown', 'auto'].includes(preset.pruneGateMode)
+    ? preset.pruneGateMode
+    : (preset.round1?.pauseAfter === false ? 'auto' : 'manual');
+  state.draft.pruneCountdownSec = Math.max(1, Math.min(120, Math.round(Number(preset.pruneCountdownSec) || 15)));
   state.draft.chatRounds = preset.chatRounds || 2;
   state.draft.timeoutSec = preset.timeoutSec || 300;
   state.draft.round1Prompt = preset.round1?.promptTemplate || '';
@@ -496,6 +502,26 @@ function renderConfigDrawer() {
               ? '同模型分饰多角：用同一个模型开启多个互不可见的独立上下文，靠不同角色设定制造碰撞。'
               : '多模型隔离：同时调度不同厂商模型独立思考，利用底层训练差异暴露单一模型的盲区。'}
           </p>
+          ${!isChat ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);flex-wrap:wrap">
+              <span style="font-size:12.5px;color:var(--ink-2)">第 1 轮汇总后推进方式</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <div class="dark-segmented">
+                  <button type="button" class="${d.pruneGateMode === 'manual' ? 'is-active' : ''}" data-action="set-prune-gate" data-val="manual">手动确认</button>
+                  <button type="button" class="${d.pruneGateMode === 'countdown' ? 'is-active' : ''}" data-action="set-prune-gate" data-val="countdown">倒计时自动</button>
+                  <button type="button" class="${d.pruneGateMode === 'auto' ? 'is-active' : ''}" data-action="set-prune-gate" data-val="auto">免确认直通</button>
+                </div>
+                ${d.pruneGateMode === 'countdown' ? `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-2)"><input id="prune-countdown-sec" class="dark-input" type="number" min="3" max="120" value="${d.pruneCountdownSec}" style="width:62px;padding:4px 8px;text-align:center">秒</label>` : ''}
+              </div>
+            </div>
+            <p class="field-help" style="margin-top:6px">
+              ${d.pruneGateMode === 'auto'
+                ? '免确认直通：第 1 轮汇总完自动保留可行观点并直接进入第 2 轮与裁决，全程无需人工等待。'
+                : d.pruneGateMode === 'countdown'
+                  ? `倒计时自动：第 1 轮汇总完停在挑选页等待 ${d.pruneCountdownSec} 秒；有想法可随时暂停挑选，无操作则自动进入下一阶段。`
+                  : '手动确认：第 1 轮汇总完暂停等你挑选观点并补充现实约束，手动点击后再进第 2 轮。'}
+            </p>
+          ` : ''}
         </div>
 
         <div class="drawer-section">
@@ -1032,6 +1058,20 @@ function renderPruneTab(room) {
       </div>
     </div>
     ${room.status === 'summarizing' ? `<div class="placeholder-block"><span class="spinner"></span>主持人正在汇总去重、提炼高频共识与独特观点…</div>` : ''}
+    ${interactive && room.autoAdvanceAt && !room.autoAdvancePaused ? (() => {
+      const rem = Math.max(0, Math.ceil((room.autoAdvanceAt - Date.now()) / 1000));
+      const nextLabel = room.mutationMode === 'parallel' ? '并列对照展示' : room.mutationMode === 'skip' ? '结束讨论' : '跨视角重构';
+      return `<div class="auto-advance-bar">
+        <div class="auto-advance-info">
+          <span class="spinner" style="width:14px;height:14px"></span>
+          <span>将在 <strong id="auto-advance-sec">${rem}</strong> 秒后自动保留可用观点并进入「${esc(nextLabel)}」（点击任意卡片或输入批注会自动暂停）</span>
+        </div>
+        <div class="auto-advance-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="cancel-auto-advance">⏸ 暂停倒计时</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="trigger-auto-advance">⚡ 立即推进</button>
+        </div>
+      </div>`;
+    })() : ''}
     ${cards.length ? `
       <div class="filter-bar">
         <div class="filter-chips">
@@ -1392,6 +1432,16 @@ function renderRoom(room) {
                 : ''}
             </div>
             <p class="room-meta">${esc(fmtDate(room.createdAt))} · ${esc(modeLabel(room.preset?.mode))} · ${room.diversityMode === 'same_model_agents' ? '同模型分饰多角' : '多模型隔离'}${room.dualBlindHost ? ' · 双盲提炼' : ''}</p>
+            ${!isChat && ['neutralizing', 'round1_running', 'summarizing', 'awaiting_prune'].includes(room.status) ? (() => {
+              const gm = room.pruneGateMode || 'manual';
+              const gsec = room.pruneCountdownSec || 15;
+              return `<div class="gate-quick-bar" title="可随时切换第 1 轮汇总后的推进方式">
+                <span class="gate-quick-label">阶段推进：</span>
+                <button type="button" class="gate-chip ${gm === 'manual' ? 'is-active' : ''}" data-action="room-set-gate" data-val="manual">手动确认</button>
+                <button type="button" class="gate-chip ${gm === 'countdown' ? 'is-active' : ''}" data-action="room-set-gate" data-val="countdown">${gsec}s 自动</button>
+                <button type="button" class="gate-chip ${gm === 'auto' ? 'is-active' : ''}" data-action="room-set-gate" data-val="auto">免确认直通</button>
+              </div>`;
+            })() : ''}
           </div>
         </div>
         <div class="room-top-right">
@@ -1638,6 +1688,25 @@ function renderDrawerOnly() {
   }
 }
 
+/** 局部更新自动推进倒计时数字（不触发整页重绘）。 */
+setInterval(() => {
+  if (state.view !== 'room' || !state.room || state.room.status !== 'awaiting_prune') return;
+  if (!state.room.autoAdvanceAt || state.room.autoAdvancePaused) return;
+  const el = document.getElementById('auto-advance-sec');
+  if (!el) return;
+  const rem = Math.max(0, Math.ceil((state.room.autoAdvanceAt - Date.now()) / 1000));
+  if (el.textContent !== String(rem)) el.textContent = String(rem);
+}, 500);
+
+function cancelAutoAdvanceSilently() {
+  if (!state.room || state.room.status !== 'awaiting_prune') return;
+  if (!state.room.autoAdvanceAt || state.room.autoAdvancePaused) return;
+  state.room.autoAdvanceAt = null;
+  state.room.autoAdvancePaused = true;
+  document.querySelector('.auto-advance-bar')?.remove();
+  api(`./api/rooms/${state.room.id}/auto-advance`, { method: 'POST', body: { action: 'cancel' } }).catch(() => {});
+}
+
 document.addEventListener('input', (ev) => {
   const t = ev.target;
   if (t.id === 'idea') { state.draft.idea = t.value; localStorage.setItem(LS_IDEA, t.value); }
@@ -1652,7 +1721,7 @@ document.addEventListener('input', (ev) => {
   else if (t.id === 'model-search') {
     state.modelSearch = t.value;
     updateModelSearchGrid();
-  } else if (t.id === 'constraints' && state.room) roomDraft(state.room).constraints = t.value;
+  } else if (t.id === 'constraints' && state.room) { roomDraft(state.room).constraints = t.value; cancelAutoAdvanceSilently(); }
   else if (t.id === 'final-decision' && state.room) roomDraft(state.room).finalDecision = t.value;
   else if (t.id === 'final-note' && state.room) roomDraft(state.room).finalNote = t.value;
   else if (t.id === 'chat-input') state.chatInput = t.value;
@@ -1661,6 +1730,7 @@ document.addEventListener('input', (ev) => {
     const id = t.dataset.cardNote;
     d.decisions[id] = d.decisions[id] || { status: 'pending', note: '' };
     d.decisions[id].note = t.value;
+    cancelAutoAdvanceSilently();
   } else if (t.dataset.agentIdx != null) {
     const i = Number(t.dataset.agentIdx);
     const f = t.dataset.agentField;
@@ -1698,6 +1768,10 @@ document.addEventListener('change', (ev) => {
   else if (t.id === 'base-model') { state.draft.baseModel = t.value; state.draft.participants = []; syncParticipantsFromDraft(); render(); }
   else if (t.id === 'dual-blind') { state.draft.dualBlindHost = t.checked; render(); }
   else if (t.id === 'timeout-sec') state.draft.timeoutSec = Number(t.value) || 300;
+  else if (t.id === 'prune-countdown-sec') {
+    state.draft.pruneCountdownSec = Math.max(3, Math.min(120, Math.round(Number(t.value) || 15)));
+    renderDrawerOnly();
+  }
   else if (t.id === 'chat-rounds') state.draft.chatRounds = Number(t.value) || 2;
 });
 
@@ -1714,6 +1788,8 @@ function buildPresetPayload() {
     hostModelB: d.hostModelB,
     arbiterModel: d.arbiterModel,
     mutationMode: d.mutationMode,
+    pruneGateMode: d.pruneGateMode,
+    pruneCountdownSec: d.pruneCountdownSec,
     chatRounds: d.chatRounds,
     models: d.diversityMode === 'same_model_agents' ? [d.baseModel, d.hostModel].filter((v, i, a) => a.indexOf(v) === i) : d.models,
     timeoutSec: d.timeoutSec,
@@ -1921,6 +1997,7 @@ document.addEventListener('click', async (ev) => {
     state.syncingModels = false; render(); return;
   }
   if (act === 'set-diversity') { state.draft.diversityMode = el.dataset.val; syncParticipantsFromDraft(); renderDrawerOnly(); return; }
+  if (act === 'set-prune-gate') { state.draft.pruneGateMode = el.dataset.val; renderDrawerOnly(); return; }
   if (act === 'toggle-model') {
     const id = el.dataset.id;
     const set = new Set(state.draft.models);
@@ -1957,6 +2034,8 @@ document.addEventListener('click', async (ev) => {
         arbiterModel: d.arbiterModel,
         dualBlindHost: d.dualBlindHost,
         mutationMode: d.mutationMode,
+        pruneGateMode: d.pruneGateMode,
+        pruneCountdownSec: d.pruneCountdownSec,
         chatRounds: d.chatRounds,
         timeoutSec: d.timeoutSec,
         prompts: d.mode === 'chat' ? {
@@ -1987,10 +2066,40 @@ document.addEventListener('click', async (ev) => {
     catch (e) { toast(e.message); }
     return;
   }
+  if (act === 'cancel-auto-advance' && state.room) {
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/auto-advance`, { method: 'POST', body: { action: 'cancel' } });
+      toast('已暂停自动推进，可慢慢挑选观点', 'ok');
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === 'trigger-auto-advance' && state.room) {
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/auto-advance`, { method: 'POST', body: { action: 'now' } });
+      toast('已启动下一阶段', 'ok');
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === 'room-set-gate' && state.room) {
+    const val = el.dataset.val;
+    try {
+      state.room = await api(`./api/rooms/${state.room.id}/auto-advance`, {
+        method: 'POST',
+        body: { action: 'update', pruneGateMode: val, pruneCountdownSec: state.room.pruneCountdownSec || 15 },
+      });
+      const label = val === 'auto' ? '免确认直通' : val === 'countdown' ? `${state.room.pruneCountdownSec || 15}s 倒计时自动推进` : '手动确认';
+      toast(`已切换推进方式：${label}`, 'ok');
+      render();
+    } catch (e) { toast(e.message); }
+    return;
+  }
 
   if (act === 'node-layout') { state.nodeLayout = el.dataset.val; render(); return; }
   if (act === 'card-filter') { state.cardFilter = el.dataset.val; render(); return; }
   if (act === 'card-status' && state.room) {
+    cancelAutoAdvanceSilently();
     const d = roomDraft(state.room);
     const id = el.dataset.cardId;
     d.decisions[id] = d.decisions[id] || { status: 'pending', note: '' };
@@ -1998,6 +2107,7 @@ document.addEventListener('click', async (ev) => {
     render(); return;
   }
   if (act === 'bulk-cards' && state.room) {
+    cancelAutoAdvanceSilently();
     const d = roomDraft(state.room);
     const kind = el.dataset.kind, status = el.dataset.status;
     for (const c of state.room.round1?.summary?.cards || []) {

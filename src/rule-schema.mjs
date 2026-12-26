@@ -8,6 +8,7 @@ const VISIBILITIES = new Set(['isolated', 'all', 'selected']);
 const MODES = new Set(['full', 'lite', 'chat']);
 const DIVERSITY_MODES = new Set(['multi_model', 'same_model_agents']);
 const MUTATION_MODES = new Set(['mutate', 'parallel', 'skip']);
+const PRUNE_GATE_MODES = new Set(['manual', 'countdown', 'auto']);
 export const FORBIDDEN_MODELS = new Set(['deepseek-v4-pro']);
 
 function text(value, fallback = '', max = 30_000) {
@@ -109,6 +110,10 @@ export function normalizeCustomPreset(input, opts = {}) {
     hostModelB,
     arbiterModel,
     mutationMode: MUTATION_MODES.has(input.mutationMode) ? input.mutationMode : 'mutate',
+    pruneGateMode: PRUNE_GATE_MODES.has(input.pruneGateMode)
+      ? input.pruneGateMode
+      : (input.round1?.pauseAfter === false ? 'auto' : 'manual'),
+    pruneCountdownSec: Math.max(1, Math.min(120, Math.round(Number(input.pruneCountdownSec) || 15))),
     chatRounds: Math.max(1, Math.min(8, Math.round(Number(input.chatRounds) || 2))),
     models,
     hostModel,
